@@ -14941,6 +14941,97 @@ fn __psa_bytes_cp_of_h(sp: ptr, boff: i64) -> i64 {
     return c;
 }
 
+// Bulk byte transforms (muse 49356): same one-borrow shape as
+// the 49306 scans. upper/lower/replace/append previously paid
+// a __psa_bytes_get_h + __psa_str_push Box round-trip per byte,
+// flooring a 1MB lower() (sagrep -i path) and replace() scan.
+fn __psa_bytes_case_h(sp: ptr, upper: bool) -> PsaVal {
+    let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
+    let out: Vec<u8> = Vec::new();
+    let n = (*sb).len() as i64;
+    let i: i64 = 0;
+    while i < n {
+        let b = (*sb)[i] as i64;
+        if upper {
+            if b >= 97 && b <= 122 { out.push((b - 32) as u8); } else { out.push(b as u8); };
+        } else {
+            if b >= 65 && b <= 90 { out.push((b + 32) as u8); } else { out.push(b as u8); };
+        };
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(sb) as i64;
+    return PsaVal { tag: 6, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
+}
+
+fn __psa_bytes_append_h(dp: ptr, sp: ptr) {
+    let db = unsafe { Box::from_raw(dp as *Vec<u8>) };
+    let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
+    let n = (*sb).len() as i64;
+    let i: i64 = 0;
+    while i < n {
+        (*db).push((*sb)[i]);
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(db) as i64;
+    let rq: i64 = Box::into_raw(sb) as i64;
+}
+
+// Append a byte range of src onto dst in one borrow of each,
+// so replace() segments are copied once, not sub-then-append.
+fn __psa_bytes_append_sub_h(dp: ptr, sp: ptr, lo: i64, hi: i64) {
+    let db = unsafe { Box::from_raw(dp as *Vec<u8>) };
+    let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
+    let i = lo;
+    while i < hi {
+        (*db).push((*sb)[i]);
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(db) as i64;
+    let rq: i64 = Box::into_raw(sb) as i64;
+}
+
+// Self-append (dst and src the same payload): one borrow,
+// snapshot the length, then index-read while pushing.
+fn __psa_bytes_double_h(p: ptr) {
+    let b = unsafe { Box::from_raw(p as *Vec<u8>) };
+    let n = (*b).len() as i64;
+    let i: i64 = 0;
+    while i < n {
+        (*b).push((*b)[i]);
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(b) as i64;
+}
+
+// replace with an empty old string: `new` at both ends and
+// between every byte (CPython semantics), bounded by limit.
+fn __psa_bytes_replace_empty_h(vp: ptr, np: ptr, limit: i64) -> PsaVal {
+    let vb = unsafe { Box::from_raw(vp as *Vec<u8>) };
+    let nb = unsafe { Box::from_raw(np as *Vec<u8>) };
+    let out: Vec<u8> = Vec::new();
+    let vn = (*vb).len() as i64;
+    let nn = (*nb).len() as i64;
+    let done: i64 = 0;
+    if limit != 0 {
+        let k: i64 = 0;
+        while k < nn { out.push((*nb)[k]); k = k + 1; }
+        done = done + 1;
+    };
+    let i: i64 = 0;
+    while i < vn {
+        out.push((*vb)[i]);
+        if limit < 0 || done < limit {
+            let k: i64 = 0;
+            while k < nn { out.push((*nb)[k]); k = k + 1; }
+            done = done + 1;
+        };
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(vb) as i64;
+    let rq: i64 = Box::into_raw(nb) as i64;
+    return PsaVal { tag: 6, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
+}
+
 // Bytes values (tag 15): the same Box<Vec<u8>> payload as a
 // dynamic string, but every operation is byte-wise (CPython
 // bytes semantics): indexing yields an int, len() counts
@@ -15286,9 +15377,11 @@ fn __psa_list_slice(v: PsaVal, lo: PsaVal, hi: PsaVal, step: PsaVal) -> PsaVal {
 }
 
 fn __psa_str_append_str(dst: PsaVal, src: PsaVal) -> PsaVal {
-    let n = __psa_str_bytes_len(src);
-    let i: i64 = 0;
-    while i < n { dst = __psa_str_push(dst, __psa_bytes_get_h(src.ipay as ptr, i)); i = i + 1; }
+    if dst.ipay == src.ipay {
+        __psa_bytes_double_h(dst.ipay as ptr);
+    } else {
+        __psa_bytes_append_h(dst.ipay as ptr, src.ipay as ptr);
+    };
     return dst;
 }
 
@@ -16293,30 +16386,14 @@ fn __psa_m_upper(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     if v.tag == 8 { return __psa_call_value(__psa_getattr(v, name), args); };
     if v.tag != 6 { panic(77069); };
     __psa_m_argc(args, 0, 0);
-    let out = __psa_str_new();
-    let n = __psa_bytes_len_h(v.ipay as ptr);
-    let i: i64 = 0;
-    while i < n {
-        let b = __psa_str_byte(v, i);
-        if b >= 97 && b <= 122 { out = __psa_str_push(out, (b - 32) as u8); } else { out = __psa_str_push(out, b as u8); };
-        i = i + 1;
-    }
-    return out;
+    return __psa_bytes_case_h(v.ipay as ptr, true);
 }
 
 fn __psa_m_lower(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     if v.tag == 8 { return __psa_call_value(__psa_getattr(v, name), args); };
     if v.tag != 6 { panic(77069); };
     __psa_m_argc(args, 0, 0);
-    let out = __psa_str_new();
-    let n = __psa_bytes_len_h(v.ipay as ptr);
-    let i: i64 = 0;
-    while i < n {
-        let b = __psa_str_byte(v, i);
-        if b >= 65 && b <= 90 { out = __psa_str_push(out, (b + 32) as u8); } else { out = __psa_str_push(out, b as u8); };
-        i = i + 1;
-    }
-    return out;
+    return __psa_bytes_case_h(v.ipay as ptr, false);
 }
 
 fn __psa_str_in_set(b: i64, set: PsaVal, has_set: bool) -> bool {
@@ -16442,46 +16519,34 @@ fn __psa_m_replace(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     };
     let n = __psa_bytes_len_h(v.ipay as ptr);
     let on = __psa_bytes_len_h(old.ipay as ptr);
-    let out = __psa_str_new();
     if on == 0 {
-        // Insert `new` at both ends and between every byte
-        // (CPython semantics for an empty old string), bounded
-        // by the count argument.
-        let done: i64 = 0;
-        if limit != 0 { out = __psa_str_append_str(out, new); done = done + 1; };
-        let i: i64 = 0;
-        while i < n {
-            out = __psa_str_push(out, __psa_bytes_get_h(v.ipay as ptr, i));
-            if limit < 0 || done < limit {
-                out = __psa_str_append_str(out, new);
-                done = done + 1;
-            };
-            i = i + 1;
-        }
-        return out;
+        return __psa_bytes_replace_empty_h(v.ipay as ptr, new.ipay as ptr, limit);
     };
-    let i: i64 = 0;
+    // Bulk shape (muse 49356): find each hit with the 49306
+    // one-borrow scan, copy the untouched segment with the
+    // one-borrow sub, append `new` with the one-borrow append.
+    // A negative limit (the -1 default included) is unlimited,
+    // limit 0 copies through -- both as the per-byte shape did.
+    if limit == 0 {
+        return __psa_str_sub_bytes(v, 0, n);
+    };
+    let first = __psa_bytes_find_h(v.ipay as ptr, old.ipay as ptr, 0);
+    if first < 0 {
+        return __psa_str_sub_bytes(v, 0, n);
+    };
+    let out = __psa_str_new();
+    let start: i64 = 0;
     let done: i64 = 0;
-    while i < n {
-        // match_at reads needle-length bytes at i with no
-        // internal bounds check, so it may only run once
-        // i + on <= n is established -- nested branches,
-        // not && (eager, probe P4).
-        let hit = false;
-        if i + on <= n {
-            if limit < 0 || done < limit {
-                hit = __psa_str_match_at(v, old, i);
-            };
-        };
-        if hit {
-            out = __psa_str_append_str(out, new);
-            done = done + 1;
-            i = i + on;
-        } else {
-            out = __psa_str_push(out, __psa_bytes_get_h(v.ipay as ptr, i));
-            i = i + 1;
-        };
+    let at = first;
+    while at >= 0 {
+        __psa_bytes_append_sub_h(out.ipay as ptr, v.ipay as ptr, start, at);
+        out = __psa_str_append_str(out, new);
+        done = done + 1;
+        start = at + on;
+        if limit >= 0 && done >= limit { break; };
+        at = __psa_bytes_find_h(v.ipay as ptr, old.ipay as ptr, start);
     }
+    __psa_bytes_append_sub_h(out.ipay as ptr, v.ipay as ptr, start, n);
     return out;
 }
 
@@ -19123,15 +19188,21 @@ fn __psa_open(path: PsaVal, mode: i64) -> PsaVal {
 }
 
 fn __psa_file_read_all(v: PsaVal) -> PsaVal {
+    // One Box borrow for the whole file (muse 49356): the
+    // per-byte __psa_str_push shape paid a Box round-trip per
+    // byte on top of the 4096-byte reads, flooring a 1MB
+    // read() at tens of ms.
     let out = __psa_str_new();
+    let b = unsafe { Box::from_raw(out.ipay as *Vec<u8>) };
     let buf = [0u8; 4096];
     let nr: u64 = 4096;
     while nr == 4096 {
         let st: i32 = sa_std_fs_file_read(__psa_file_handle(v) as u64, PTR_BYTE_ADD(&buf, 0), 4096, &nr);
         if st != 0 { panic(77110); };
         let k: i64 = 0;
-        while k < (nr as i64) { out = __psa_str_push(out, buf[k]); k = k + 1; }
+        while k < (nr as i64) { (*b).push(buf[k]); k = k + 1; }
     }
+    let rp: i64 = Box::into_raw(b) as i64;
     return out;
 }
 
