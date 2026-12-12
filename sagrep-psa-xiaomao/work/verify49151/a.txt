@@ -1,0 +1,4 @@
+hello needle world
+no match
+NEEDLE upper
+needle again

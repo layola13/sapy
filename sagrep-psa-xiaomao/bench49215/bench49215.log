@@ -1,0 +1,21 @@
+grep (GNU grep) 3.11
+ripgrep 14.1.0
+x86_64 Intel Xeon Processor (Skylake, IBRS), 8 logical CPUs, affinity 8
+load before: (1.677734375, 3.52587890625, 4.763671875)
+Traceback (most recent call last):
+  File "/media/vdb/xiaomao/sagrep-psa-48971/bench49215/bench_single.py", line 59, in <module>
+    measure(label, 100_000_000, ['--', pattern.decode(), filename.name], sink)
+  File "/media/vdb/xiaomao/sagrep-psa-48971/bench49215/bench_single.py", line 26, in measure
+    r = subprocess.run(commands[name], cwd=ROOT, env=ENV, capture_output=True, timeout=120)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 550, in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 1209, in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 2116, in _communicate
+    self._check_timeout(endtime, orig_timeout, stdout, stderr)
+  File "/usr/lib/python3.12/subprocess.py", line 1253, in _check_timeout
+    raise TimeoutExpired(
+subprocess.TimeoutExpired: Command '['/media/vdb/xiaomao/sagrep-psa-48971/work/sagrep', '-F', '--', 'needle-xyz', 'input.txt']' timed out after 120 seconds

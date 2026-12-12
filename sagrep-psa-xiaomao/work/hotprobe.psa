@@ -1,0 +1,37 @@
+raw = open("/proc/self/cmdline", "r").read()
+data = open("/media/vdb/xiaomao/sagrep-psa-48971/bench49215/scale_12500.txt", "r").read()
+print(len(data))
+if raw.find("FINDLOOP") >= 0:
+    pos = data.find("needle-xyz")
+    cnt = 0
+    while pos >= 0:
+        cnt = cnt + 1
+        pos = data.find("needle-xyz", pos + 1)
+    print(cnt)
+if raw.find("SPLITONLY") >= 0:
+    lines = data.split("\n")
+    print(len(lines))
+if raw.find("LOWERONLY") >= 0:
+    hay = data.lower()
+    print(len(hay))
+if raw.find("COUNTNL") >= 0:
+    print(data.count("\n"))
+if raw.find("RFIND") >= 0:
+    print(data.rfind("\n", 0, 500000))
+if raw.find("INDEXLOOP") >= 0:
+    cnt = 0
+    i = 0
+    while i < len(data):
+        if data[i] == "\n":
+            cnt = cnt + 1
+        i = i + 1
+    print(cnt)
+if raw.find("SLICE") >= 0:
+    cnt = 0
+    i = 0
+    while i < 12500:
+        s = data[i * 80:i * 80 + 79]
+        if s.find("needle-xyz") >= 0:
+            cnt = cnt + 1
+        i = i + 1
+    print(cnt)

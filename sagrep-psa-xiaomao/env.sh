@@ -1,0 +1,9 @@
+export HOME=/media/vdb/xiaomao/sagrep-psa-48971/home
+export CARGO_HOME=/media/vdb/xiaomao/sagrep-psa-48971/cargo
+export CARGO_TARGET_DIR=/media/vdb/xiaomao/sagrep-psa-48971/target
+export SA_STD_DIR=/media/vdb/beacon-work/sci/sa_std
+export SCI_ROOT=/media/vdb/beacon-work/sci
+export SA_EXE=/media/vdb/beacon-work/sci/zig-out/bin/sa
+export PSA_SLA=/media/vdb/xiaomao/sagrep-psa-48971/target/release/sla
+export XDG_CACHE_HOME=/media/vdb/xiaomao/sagrep-psa-48971/home/.cache
+export SLA_STD_DIR=/home/ctyun/sa_all/sa_plugin_sla/sla_std

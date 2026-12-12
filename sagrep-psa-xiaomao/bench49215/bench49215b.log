@@ -1,0 +1,19 @@
+load before (6.5830078125, 4.87060546875, 5.04443359375)
+| 100 MB low | grep | 101.844 ms | 981.9 MB/s | 0.57x rg | min 92.808 max 121.610 |
+| 100 MB low | rg | 177.895 ms | 562.1 MB/s | 1.00x rg | min 101.990 max 265.793 |
+| 100 MB high | grep | 788.662 ms | 126.8 MB/s | 1.12x rg | min 679.189 max 988.010 |
+| 100 MB high | rg | 706.489 ms | 141.5 MB/s | 1.00x rg | min 519.690 max 998.104 |
+| 100 MB high / -c | grep | 219.152 ms | 456.3 MB/s | 0.73x rg | min 197.420 max 305.964 |
+| 100 MB high / -c | rg | 298.828 ms | 334.6 MB/s | 1.00x rg | min 221.375 max 388.242 |
+| 100 MB high / -i | grep | 802.771 ms | 124.6 MB/s | 0.79x rg | min 608.725 max 1038.203 |
+| 100 MB high / -i | rg | 1010.597 ms | 99.0 MB/s | 1.00x rg | min 799.569 max 1384.610 |
+| 1 MB low (sagrep scale) | sagrep-psa | 1500.814 ms | 0.7 MB/s | 274.18x rg | min 1318.497 max 1695.426 |
+| 1 MB low (sagrep scale) | grep | 3.943 ms | 253.6 MB/s | 0.72x rg | min 3.413 max 77.203 |
+| 1 MB low (sagrep scale) | rg | 5.474 ms | 182.7 MB/s | 1.00x rg | min 4.403 max 76.725 |
+| 1 MB low / -c (sagrep scale) | sagrep-psa | 1503.719 ms | 0.7 MB/s | 256.28x rg | min 1397.576 max 1602.437 |
+| 1 MB low / -c (sagrep scale) | grep | 4.348 ms | 230.0 MB/s | 0.74x rg | min 3.243 max 74.244 |
+| 1 MB low / -c (sagrep scale) | rg | 5.867 ms | 170.4 MB/s | 1.00x rg | min 4.813 max 77.074 |
+probe ['-F', '-r', '--', 'needle-xyz', '.']: rc=182 stdout=b'' stderr=b'PANIC: code=77110\n'
+probe ['--files', '--', '.']: rc=182 stdout=b'' stderr=b'PANIC: code=77110\n'
+load after (6.50927734375, 5.99560546875, 5.47412109375)
+BENCH2_DONE

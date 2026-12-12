@@ -1,0 +1,152 @@
+# sagrep (psa) -- literal search, grep-shaped output.
+# argv via /proc/self/cmdline (sys.argv has no psa surface);
+# stdin via /dev/stdin, stderr via /dev/stderr append mode
+# ("w" on /dev/stderr silently loses output; probed 49151).
+# No elif anywhere: psa emitter misplaces string literals
+# in elif conditions (UndefinedVariable in generated SLA).
+# Known psa gaps (loud, not silent): no exit-code surface
+# (main returns 0; only panic codes otherwise), no listdir
+# (-r/--files refused), open() failure panics 77110
+# uncatchably (missing file / directory).
+
+def eprint(msg):
+    e = open("/dev/stderr", "a")
+    e.write(msg)
+    e.close()
+
+raw = open("/proc/self/cmdline", "r").read()
+parts = []
+cur = ""
+for i in range(len(raw)):
+    c = raw[i]
+    if c < " ":
+        if len(cur) > 0:
+            parts.append(cur)
+        cur = ""
+    else:
+        cur = cur + c
+if len(cur) > 0:
+    parts.append(cur)
+nul = raw[len(parts[0])]
+
+args = []
+ai = 1
+while ai < len(parts):
+    args.append(parts[ai])
+    ai = ai + 1
+
+opt_r = False
+opt_n = False
+opt_i = False
+opt_c = False
+opt_l = False
+files_mode = False
+pattern = ""
+have_pattern = False
+files = []
+err = ""
+end_opts = False
+i = 0
+while i < len(args):
+    a = args[i]
+    handled = False
+    if not end_opts and a == "--":
+        end_opts = True
+        handled = True
+    if not handled and not end_opts and a == "--files":
+        files_mode = True
+        handled = True
+    if not handled and not end_opts and len(a) > 1 and a[0] == "-":
+        handled = True
+        j = 1
+        while j < len(a):
+            ch = a[j]
+            if ch == "r":
+                opt_r = True
+            if ch == "n":
+                opt_n = True
+            if ch == "i":
+                opt_i = True
+            if ch == "c":
+                opt_c = True
+            if ch == "l":
+                opt_l = True
+            if "rnicFl".find(ch) < 0:
+                err = "sagrep: unsupported option: -" + ch + "\n"
+            j = j + 1
+    if not handled and not have_pattern and not files_mode:
+        pattern = a
+        have_pattern = True
+        handled = True
+    if not handled:
+        files.append(a)
+    i = i + 1
+
+blocked = False
+if err != "":
+    eprint(err)
+    blocked = True
+if not blocked and files_mode:
+    eprint("sagrep: --files unsupported: psa has no listdir surface\n")
+    blocked = True
+if not blocked and opt_r:
+    eprint("sagrep: -r unsupported: psa has no listdir surface\n")
+    blocked = True
+if not blocked and not have_pattern:
+    eprint("usage: sagrep [opts] PATTERN [FILE...]\n")
+    blocked = True
+if not blocked and pattern == "":
+    eprint("sagrep: empty pattern\n")
+    blocked = True
+
+if not blocked:
+    pat = pattern
+    if opt_i:
+        pat = pat.lower()
+    if len(files) == 0:
+        files.append("-")
+    multi = len(files) > 1
+    fi = 0
+    while fi < len(files):
+        name = files[fi]
+        disp = name
+        data = ""
+        if name == "-":
+            disp = "(standard input)"
+            data = open("/dev/stdin", "r").read()
+        if name != "-":
+            data = open(name, "r").read()
+        binary = data.find(nul) >= 0
+        hay = data
+        if opt_i:
+            hay = data.lower()
+        lines = data.split("\n")
+        hlines = hay.split("\n")
+        nlines = len(lines)
+        if len(data) == 0:
+            nlines = 0
+        if len(data) > 0 and data[len(data) - 1] == "\n":
+            nlines = nlines - 1
+        count = 0
+        li = 0
+        while li < nlines:
+            if hlines[li].find(pat) >= 0:
+                count = count + 1
+                if not opt_c and not opt_l and not binary:
+                    prefix = ""
+                    if multi:
+                        prefix = prefix + disp + ":"
+                    if opt_n:
+                        prefix = prefix + str(li + 1) + ":"
+                    print(prefix + lines[li])
+            li = li + 1
+        if opt_l and count > 0:
+            print(disp)
+        if opt_c and not opt_l:
+            if multi:
+                print(disp + ":" + str(count))
+            if not multi:
+                print(count)
+        if binary and count > 0 and not opt_c and not opt_l:
+            eprint("Binary file " + disp + " matches\n")
+        fi = fi + 1

@@ -1,0 +1,54 @@
+raw = open("/proc/self/cmdline", "r").read()
+if raw.find("EPRINTW") >= 0:
+    e = open("/dev/stderr", "w")
+    e.write("ERRW1\n")
+    e.close()
+    e = open("/dev/stderr", "w")
+    e.write("ERRW2\n")
+    e.close()
+if raw.find("EPRINTFD") >= 0:
+    e = open("/proc/self/fd/2", "w")
+    e.write("ERRFD1\n")
+    e.close()
+    e = open("/proc/self/fd/2", "w")
+    e.write("ERRFD2\n")
+    e.close()
+data = ""
+if raw.find("STARTUP") < 0:
+    data = open("/media/vdb/xiaomao/sagrep-psa-48971/bench49215/scale_12500.txt", "r").read()
+print(len(data))
+if raw.find("FINDMISS") >= 0:
+    print(data.find("needle-xyzz"))
+if raw.find("SPLITPAT") >= 0:
+    parts = data.split("needle-xyz")
+    print(len(parts))
+if raw.find("SPLITMISS") >= 0:
+    parts = data.split("needle-xyzz")
+    print(len(parts))
+if raw.find("SLICEHALF") >= 0:
+    s = data[500000:]
+    print(len(s))
+if raw.find("SLICELOOP") >= 0:
+    total = 0
+    i = 0
+    while i < 100:
+        s = data[i * 10000:i * 10000 + 10000]
+        total = total + len(s)
+        i = i + 1
+    print(total)
+if raw.find("SLICEFIND") >= 0:
+    rest = data
+    cnt = 0
+    p = rest.find("needle-xyz")
+    while p >= 0:
+        cnt = cnt + 1
+        rest = rest[p + 10:]
+        p = rest.find("needle-xyz")
+    print(cnt)
+if raw.find("COUNTPAT") >= 0:
+    print(data.count("needle-xyz"))
+if raw.find("REPLACEPAT") >= 0:
+    s = data.replace("needle-xyz", "needle-xyz")
+    print(len(s))
+if raw.find("CONTAINS") >= 0:
+    print("needle-xyzz" in data)
