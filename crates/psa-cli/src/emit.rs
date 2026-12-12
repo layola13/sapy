@@ -5339,6 +5339,13 @@ impl Emitter {
         if matches!(method, "read" | "readline" | "write" | "close") {
             self.used_file = true;
         }
+        // find fast path (muse 49487): a single-argument find
+        // skips the name temp and argument packing; any other
+        // arity keeps the generic shape (runtime argc panic).
+        if method == "find" && args.len() == 1 {
+            let codes = self.emit_dyn_args(ctx, args, line)?;
+            return Ok(Some(format!("__psa_find_fast({}, {})", base_code, codes[0])));
+        }
         let ntmp = self.emit_str_temp(ctx, method, line)?;
         let codes = self.emit_dyn_args(ctx, args, line)?;
         let tmp = self.pack_dyn_args(ctx, &codes);
@@ -14501,6 +14508,22 @@ fn __psa_vec_len_h(p: ptr) -> i64 {
     return n;
 }
 
+// One-borrow indexed get (muse 49487): norm+get in a single
+// Box round-trip; the panic path restores the box first.
+fn __psa_vec_get_norm_h(p: ptr, i: i64) -> PsaVal {
+    let b = unsafe { Box::from_raw(p as *Vec<PsaVal>) };
+    let n = (*b).len() as i64;
+    let j = i;
+    if j < 0 { j = j + n; };
+    if j < 0 || j >= n {
+        let rp: i64 = Box::into_raw(b) as i64;
+        panic(77050);
+    };
+    let v = (*b)[j];
+    let rp: i64 = Box::into_raw(b) as i64;
+    return v;
+}
+
 fn __psa_list_new() -> PsaVal {
     let xs: Vec<PsaVal> = Vec::new();
     return PsaVal { tag: 4, ipay: Box::into_raw(Box::new(xs)) as i64, fpay: 0.0 };
@@ -14521,8 +14544,7 @@ fn __psa_list_norm(v: PsaVal, i: i64) -> i64 {
 
 fn __psa_list_get(v: PsaVal, i: i64) -> PsaVal {
     if v.tag != 4 { panic(77052); };
-    let j = __psa_list_norm(v, i);
-    return __psa_vec_get_h(v.ipay as ptr, j);
+    return __psa_vec_get_norm_h(v.ipay as ptr, i);
 }
 
 fn __psa_list_set(v: PsaVal, i: i64, x: PsaVal) {
@@ -16572,6 +16594,31 @@ fn __psa_m_endswith(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     let start = __psa_bytes_len_h(v.ipay as ptr) - __psa_bytes_len_h(p.ipay as ptr);
     if start < 0 { return __psa_box_bool(false); };
     return __psa_box_bool(__psa_str_match_at(v, p, start));
+}
+
+// find fast path (muse 49487): one argument, no packing and
+// no per-call "find" name string; objects still win via
+// getattr (name built only on that path), other kinds are
+// refused with the same codes as __psa_m_find. The generic
+// shape paid name+needle+args-list construction plus argc /
+// arg list borrows per line, flooring the per-line find loop
+// at +21.1ms/op over split on the 1MB bench.
+fn __psa_find_fast(v: PsaVal, p: PsaVal) -> PsaVal {
+    if v.tag == 8 {
+        let name = __psa_str_new();
+        name = __psa_str_push(name, 102);
+        name = __psa_str_push(name, 105);
+        name = __psa_str_push(name, 110);
+        name = __psa_str_push(name, 100);
+        let a = __psa_list_new();
+        __psa_list_push(a, p);
+        return __psa_call_value(__psa_getattr(v, name), a);
+    };
+    if v.tag != 6 { panic(77069); };
+    if p.tag != 6 { panic(77075); };
+    let at = __psa_str_find_sub(v, p);
+    if at < 0 { return __psa_box_int(-1); };
+    return __psa_box_int(__psa_str_cp_of_byte(v, at));
 }
 
 fn __psa_m_find(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
