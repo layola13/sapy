@@ -15255,18 +15255,22 @@ fn __psa_str_contains(hay: PsaVal, needle: PsaVal) -> bool {
     return __psa_bytes_find_h(hay.ipay as ptr, needle.ipay as ptr, 0) >= 0;
 }
 
+// Bulk print (muse 49415): one Box borrow, write straight
+// from the Vec payload in a single sla_print_bytes call.
+// No stack buffer at all: an SLA [0u8; N] array is a heap
+// alloc plus a sa_mem_set fill of all N bytes on every call,
+// so the 4096B-buffer shape regressed print of 12500 lines
+// ~3x (1518.6 -> 4453.4ms x20) despite dropping the old
+// per-byte __psa_bytes_get_h Box round-trips into 256B.
+// Empty strings skip the write (no element 0 to address);
+// callers emit the newline separately, as before.
 fn __psa_print_str(v: PsaVal) {
-    let n = __psa_str_bytes_len(v);
-    let buf = [0u8; 256];
-    let base: i64 = 0;
-    while base < n {
-        let chunk = n - base;
-        if chunk > 256 { chunk = 256; };
-        let k: i64 = 0;
-        while k < chunk { buf[k] = __psa_bytes_get_h(v.ipay as ptr, base + k); k = k + 1; }
-        sla_print_bytes(PTR_BYTE_ADD(&buf, 0), chunk as u64);
-        base = base + chunk;
-    }
+    let b = unsafe { Box::from_raw(v.ipay as *Vec<u8>) };
+    let n = (*b).len() as i64;
+    if n > 0 {
+        sla_print_bytes(PTR_BYTE_ADD(&(*b)[0], 0), n as u64);
+    };
+    let rp: i64 = Box::into_raw(b) as i64;
 }
 
 fn __psa_hex_digit(d: i64) -> u8 {
