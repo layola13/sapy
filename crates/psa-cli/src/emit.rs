@@ -14854,6 +14854,93 @@ fn __psa_str_bytes_len(v: PsaVal) -> i64 {
     return __psa_bytes_len_h(v.ipay as ptr);
 }
 
+// Bulk byte scans (muse 49306): the whole loop runs inside one
+// Box::from_raw borrow of each payload. The previous shape
+// called __psa_bytes_get_h (a Box round-trip) once per byte via
+// __psa_str_match_at, flooring any 1MB find/split/count scan at
+// ~90-190ms; these helpers index the Vec directly.
+fn __psa_bytes_find_h(hp: ptr, np: ptr, start: i64) -> i64 {
+    let hb = unsafe { Box::from_raw(hp as *Vec<u8>) };
+    let nb = unsafe { Box::from_raw(np as *Vec<u8>) };
+    let hn = (*hb).len() as i64;
+    let nn = (*nb).len() as i64;
+    let r: i64 = -1;
+    if nn == 0 {
+        if start <= hn { r = start; };
+    } else {
+        let i = start;
+        while i + nn <= hn {
+            if (*hb)[i] == (*nb)[0] {
+                let k: i64 = 1;
+                let ok = true;
+                while k < nn {
+                    if (*hb)[i + k] != (*nb)[k] { ok = false; break; };
+                    k = k + 1;
+                }
+                if ok { r = i; break; };
+            };
+            i = i + 1;
+        }
+    };
+    let rp: i64 = Box::into_raw(hb) as i64;
+    let rq: i64 = Box::into_raw(nb) as i64;
+    return r;
+}
+
+fn __psa_bytes_count_h(hp: ptr, np: ptr) -> i64 {
+    let hb = unsafe { Box::from_raw(hp as *Vec<u8>) };
+    let nb = unsafe { Box::from_raw(np as *Vec<u8>) };
+    let hn = (*hb).len() as i64;
+    let nn = (*nb).len() as i64;
+    let c: i64 = 0;
+    if nn == 0 {
+        c = hn + 1;
+    } else {
+        let i: i64 = 0;
+        while i + nn <= hn {
+            if (*hb)[i] == (*nb)[0] {
+                let k: i64 = 1;
+                let ok = true;
+                while k < nn {
+                    if (*hb)[i + k] != (*nb)[k] { ok = false; break; };
+                    k = k + 1;
+                }
+                if ok { c = c + 1; i = i + nn; } else { i = i + 1; };
+            } else {
+                i = i + 1;
+            };
+        }
+    };
+    let rp: i64 = Box::into_raw(hb) as i64;
+    let rq: i64 = Box::into_raw(nb) as i64;
+    return c;
+}
+
+fn __psa_bytes_sub_h(sp: ptr, lo: i64, hi: i64) -> PsaVal {
+    let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
+    let out: Vec<u8> = Vec::new();
+    let i = lo;
+    while i < hi {
+        out.push((*sb)[i]);
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(sb) as i64;
+    return PsaVal { tag: 6, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
+}
+
+fn __psa_bytes_cp_of_h(sp: ptr, boff: i64) -> i64 {
+    let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
+    let c: i64 = 0;
+    let i: i64 = 0;
+    while i < boff {
+        let b = (*sb)[i] as i64;
+        if b < 128 || b >= 192 { c = c + 1; };
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(sb) as i64;
+    return c;
+}
+
 // Bytes values (tag 15): the same Box<Vec<u8>> payload as a
 // dynamic string, but every operation is byte-wise (CPython
 // bytes semantics): indexing yields an int, len() counts
@@ -15074,16 +15161,7 @@ fn __psa_str_match_at(hay: PsaVal, needle: PsaVal, s: i64) -> bool {
 }
 
 fn __psa_str_contains(hay: PsaVal, needle: PsaVal) -> bool {
-    let nh = __psa_str_bytes_len(hay);
-    let nn = __psa_str_bytes_len(needle);
-    if nn == 0 { return true; };
-    if nn > nh { return false; };
-    let s: i64 = 0;
-    while s + nn <= nh {
-        if __psa_str_match_at(hay, needle, s) { return true; };
-        s = s + 1;
-    }
-    return false;
+    return __psa_bytes_find_h(hay.ipay as ptr, needle.ipay as ptr, 0) >= 0;
 }
 
 fn __psa_print_str(v: PsaVal) {
@@ -16194,50 +16272,21 @@ fn __psa_m_difference(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
 // >= 0x80 pass through unchanged (registered partial).
 
 fn __psa_str_sub_bytes(v: PsaVal, lo: i64, hi: i64) -> PsaVal {
-    let out = __psa_str_new();
-    let i = lo;
-    while i < hi {
-        out = __psa_str_push(out, __psa_bytes_get_h(v.ipay as ptr, i));
-        i = i + 1;
-    }
-    return out;
+    return __psa_bytes_sub_h(v.ipay as ptr, lo, hi);
 }
 
 fn __psa_str_count_sub(hay: PsaVal, needle: PsaVal) -> i64 {
-    let hn = __psa_bytes_len_h(hay.ipay as ptr);
-    let nn = __psa_bytes_len_h(needle.ipay as ptr);
-    if nn == 0 { return hn + 1; };
-    let c: i64 = 0;
-    let i: i64 = 0;
-    while i + nn <= hn {
-        if __psa_str_match_at(hay, needle, i) { c = c + 1; i = i + nn; } else { i = i + 1; };
-    }
-    return c;
+    return __psa_bytes_count_h(hay.ipay as ptr, needle.ipay as ptr);
 }
 
 fn __psa_str_find_sub(hay: PsaVal, needle: PsaVal) -> i64 {
-    let hn = __psa_bytes_len_h(hay.ipay as ptr);
-    let nn = __psa_bytes_len_h(needle.ipay as ptr);
-    if nn == 0 { return 0; };
-    let i: i64 = 0;
-    while i + nn <= hn {
-        if __psa_str_match_at(hay, needle, i) { return i; };
-        i = i + 1;
-    }
-    return -1;
+    return __psa_bytes_find_h(hay.ipay as ptr, needle.ipay as ptr, 0);
 }
 
 // Byte offset -> code point index (UTF-8 lead bytes < 0x80 or
 // >= 0xC0 start a code point).
 fn __psa_str_cp_of_byte(v: PsaVal, boff: i64) -> i64 {
-    let c: i64 = 0;
-    let i: i64 = 0;
-    while i < boff {
-        let b = __psa_str_byte(v, i);
-        if b < 128 || b >= 192 { c = c + 1; };
-        i = i + 1;
-    }
-    return c;
+    return __psa_bytes_cp_of_h(v.ipay as ptr, boff);
 }
 
 fn __psa_m_upper(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
@@ -16349,15 +16398,11 @@ fn __psa_m_split(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     let sn = __psa_bytes_len_h(sep.ipay as ptr);
     if sn == 0 { panic(77079); };
     let start: i64 = 0;
-    let i: i64 = 0;
-    while i + sn <= n {
-        if __psa_str_match_at(v, sep, i) {
-            __psa_list_push(out, __psa_str_sub_bytes(v, start, i));
-            i = i + sn;
-            start = i;
-        } else {
-            i = i + 1;
-        };
+    while true {
+        let at = __psa_bytes_find_h(v.ipay as ptr, sep.ipay as ptr, start);
+        if at < 0 { break; };
+        __psa_list_push(out, __psa_str_sub_bytes(v, start, at));
+        start = at + sn;
     }
     __psa_list_push(out, __psa_str_sub_bytes(v, start, n));
     return out;

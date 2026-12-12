@@ -1,0 +1,16 @@
+raw = open("/proc/self/cmdline", "r").read()
+data = open("/media/vdb/xiaomao/sagrep-psa-48971/bench49215/scale_12500.txt", "r").read()
+i = 0
+while i < 20:
+    if raw.find("FINDMISS") >= 0:
+        print(data.find("needle-xyzz"))
+    if raw.find("COUNTPAT") >= 0:
+        print(data.count("needle-xyz"))
+    if raw.find("SPLITPAT") >= 0:
+        print(len(data.split("needle-xyz")))
+    if raw.find("SPLITNL") >= 0:
+        print(len(data.split("\n")))
+    if raw.find("CONTAINS") >= 0:
+        print("needle-xyzz" in data)
+    i = i + 1
+print("done")
