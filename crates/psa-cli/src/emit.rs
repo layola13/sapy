@@ -14963,6 +14963,183 @@ fn __psa_bytes_cp_of_h(sp: ptr, boff: i64) -> i64 {
     return c;
 }
 
+// Slice memo (muse 51657, B segment): repeated slices / len() /
+// s[i] on one long string previously rescanned the whole payload
+// per call (__psa_str_len O(n) + __psa_str_cp_start O(n) inside
+// every __psa_str_get_cp), so 12500 sequential data[off:off+hlen]
+// slices on a 1MB corpus were O(n^2) and timed out (51587).
+// One bulk scan per (payload ptr, byte len) now yields the code
+// point count and an ASCII flag; byte-of-cp resumes from the
+// last resolved offset, and ASCII strings resolve cp->byte in
+// O(1). Payloads are never freed and prefix bytes never change
+// (push/append only grow), so the key identifies immutable
+// content. Keys: 0 ptr, 1 byte len, 2 cp len, 3 ascii,
+// 4 last cp, 5 last byte offset.
+fn __psa_sl_get(k: i64) -> i64 {
+    let out = [0u64; 1];
+    let rc = 1;
+    if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl.ptr"), STR_LEN("psa.sl.ptr"), &out[0]); }
+    else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl.blen"), STR_LEN("psa.sl.blen"), &out[0]); }
+    else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl.cplen"), STR_LEN("psa.sl.cplen"), &out[0]); }
+    else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl.ascii"), STR_LEN("psa.sl.ascii"), &out[0]); }
+    else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl.lastcp"), STR_LEN("psa.sl.lastcp"), &out[0]); }
+    else { rc = sa_global_u64_get(STR_PTR("psa.sl.lastbyte"), STR_LEN("psa.sl.lastbyte"), &out[0]); };
+    if rc != 0 { return 0; };
+    return out[0] as i64;
+}
+
+fn __psa_sl_set(k: i64, v: i64) {
+    let rc = 1;
+    if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl.ptr"), STR_LEN("psa.sl.ptr"), v as u64); }
+    else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl.blen"), STR_LEN("psa.sl.blen"), v as u64); }
+    else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl.cplen"), STR_LEN("psa.sl.cplen"), v as u64); }
+    else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl.ascii"), STR_LEN("psa.sl.ascii"), v as u64); }
+    else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl.lastcp"), STR_LEN("psa.sl.lastcp"), v as u64); }
+    else { rc = sa_global_u64_set(STR_PTR("psa.sl.lastbyte"), STR_LEN("psa.sl.lastbyte"), v as u64); };
+}
+
+// Returns (byte len, cp len, ascii) for v, scanning once on a
+// memo miss and O(1) on a hit.
+fn __psa_sl_ensure(v: PsaVal) -> (i64, i64, bool) {
+    let blen = __psa_str_bytes_len(v);
+    if __psa_sl_get(0) == v.ipay && __psa_sl_get(1) == blen {
+        return (blen, __psa_sl_get(2), __psa_sl_get(3) != 0);
+    };
+    let sb = unsafe { Box::from_raw(v.ipay as *Vec<u8>) };
+    let n = (*sb).len() as i64;
+    let c: i64 = 0;
+    let ascii = true;
+    let i: i64 = 0;
+    while i < n {
+        let b = (*sb)[i] as i64;
+        if b < 128 { c = c + 1; }
+        else {
+            ascii = false;
+            if b >= 192 { c = c + 1; };
+        };
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(sb) as i64;
+    __psa_sl_set(0, v.ipay);
+    __psa_sl_set(1, blen);
+    __psa_sl_set(2, c);
+    if ascii { __psa_sl_set(3, 1); } else { __psa_sl_set(3, 0); };
+    __psa_sl_set(4, 0);
+    __psa_sl_set(5, 0);
+    return (blen, c, ascii);
+}
+
+// Byte offset of code point cp (cp == cp_len yields the byte
+// length), or -1 when out of range. ASCII resolves in O(1);
+// otherwise the scan resumes from the last resolved offset
+// when cp is at or after it.
+fn __psa_sl_byte_of_cp(v: PsaVal, cp: i64) -> i64 {
+    let (blen, cplen, ascii) = __psa_sl_ensure(v);
+    if cp < 0 || cp > cplen { return -1; };
+    if ascii { return cp; };
+    if cp == cplen { return blen; };
+    let lc = __psa_sl_get(4);
+    let lb = __psa_sl_get(5);
+    let c: i64 = 0;
+    let i: i64 = 0;
+    if cp >= lc { c = lc; i = lb; };
+    let sb = unsafe { Box::from_raw(v.ipay as *Vec<u8>) };
+    let n = (*sb).len() as i64;
+    let r: i64 = -1;
+    while i < n {
+        let b = (*sb)[i] as i64;
+        if b < 128 || b >= 192 {
+            if c == cp { r = i; break; };
+            c = c + 1;
+        };
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(sb) as i64;
+    if r >= 0 { __psa_sl_set(4, cp); __psa_sl_set(5, r); };
+    return r;
+}
+
+// Step>1 str slice copy in one borrow: walk code points from
+// byte sb to byte eb, copying every stp-th one.
+fn __psa_bytes_slice_step_h(sp: ptr, sb0: i64, eb: i64, stp: i64) -> PsaVal {
+    let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
+    let out: Vec<u8> = Vec::new();
+    let i = sb0;
+    let k: i64 = 0;
+    while i < eb {
+        let j = i + 1;
+        while j < eb {
+            let b = (*sb)[j] as i64;
+            if b < 128 || b >= 192 { break; };
+            j = j + 1;
+        }
+        if k == 0 {
+            let t = i;
+            while t < j { out.push((*sb)[t]); t = t + 1; }
+        };
+        k = k + 1;
+        if k == stp { k = 0; };
+        i = j;
+    }
+    let rp: i64 = Box::into_raw(sb) as i64;
+    return PsaVal { tag: 6, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
+}
+
+// Negative-step str slice in one borrow: collect the selected
+// code point starts in one forward pass, then copy them in
+// reverse order. Selection: cps start, start+stp, ... while
+// cp > stop (bounds already normalised by __psa_slice_bounds).
+fn __psa_bytes_slice_neg_h(sp: ptr, start: i64, stop: i64, stp: i64) -> PsaVal {
+    let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
+    let n = (*sb).len() as i64;
+    let m = 0 - stp;
+    let starts: Vec<i64> = Vec::new();
+    let c: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        let b = (*sb)[i] as i64;
+        if b < 128 || b >= 192 {
+            if c > start { break; };
+            if c > stop {
+                let d = start - c;
+                if d - (d / m) * m == 0 { starts.push(i); };
+            };
+            c = c + 1;
+        };
+        i = i + 1;
+    }
+    let out: Vec<u8> = Vec::new();
+    let idx = (starts.len() as i64) - 1;
+    while idx >= 0 {
+        let s = starts[idx];
+        out.push((*sb)[s]);
+        let j = s + 1;
+        while j < n {
+            let b = (*sb)[j] as i64;
+            if b < 128 || b >= 192 { break; };
+            out.push((*sb)[j]);
+            j = j + 1;
+        }
+        idx = idx - 1;
+    }
+    let rp: i64 = Box::into_raw(sb) as i64;
+    return PsaVal { tag: 6, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
+}
+
+// Bulk byte-range copy with an explicit result tag (bytes
+// slices must stay tag 15; __psa_bytes_sub_h always tags 6).
+fn __psa_bytes_sub_tag_h(sp: ptr, lo: i64, hi: i64, tag: i64) -> PsaVal {
+    let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
+    let out: Vec<u8> = Vec::new();
+    let i = lo;
+    while i < hi {
+        out.push((*sb)[i]);
+        i = i + 1;
+    }
+    let rp: i64 = Box::into_raw(sb) as i64;
+    return PsaVal { tag: tag, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
+}
+
 // Bulk byte transforms (muse 49356): same one-borrow shape as
 // the 49306 scans. upper/lower/replace/append previously paid
 // a __psa_bytes_get_h + __psa_str_push Box round-trip per byte,
@@ -15112,14 +15289,18 @@ fn __psa_bytes_repeat(a: PsaVal, n: i64) -> PsaVal {
 fn __psa_bytes_slice(v: PsaVal, lo: PsaVal, hi: PsaVal, step: PsaVal) -> PsaVal {
     let n = __psa_str_bytes_len(v);
     let (start, stop, stp) = __psa_slice_bounds(n, __psa_slice_idx(lo), lo.tag != 3, __psa_slice_idx(hi), hi.tag != 3, __psa_slice_idx(step), step.tag != 3);
-    let out = __psa_bytes_new();
+    // Bulk shape (muse 51657): one borrow, direct indexing,
+    // instead of a Box round-trip per byte.
+    let sb = unsafe { Box::from_raw(v.ipay as *Vec<u8>) };
+    let out: Vec<u8> = Vec::new();
     let i = start;
     if stp > 0 {
-        while i < stop { out = __psa_str_push(out, __psa_bytes_get_h(v.ipay as ptr, i)); i = i + stp; }
+        while i < stop { out.push((*sb)[i]); i = i + stp; }
     } else {
-        while i > stop { out = __psa_str_push(out, __psa_bytes_get_h(v.ipay as ptr, i)); i = i + stp; }
+        while i > stop { out.push((*sb)[i]); i = i + stp; }
     };
-    return out;
+    let rp: i64 = Box::into_raw(sb) as i64;
+    return PsaVal { tag: 15, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
 }
 
 fn __psa_bytes_repr(v: PsaVal) -> PsaVal {
@@ -15167,31 +15348,19 @@ fn __psa_bytes_repr(v: PsaVal) -> PsaVal {
 fn __psa_str_len(v: PsaVal) -> i64 {
     // Python len() counts code points; in UTF-8 those are exactly
     // the bytes that are not continuation bytes (10xxxxxx).
-    let n = __psa_str_bytes_len(v);
-    let c: i64 = 0;
-    let i: i64 = 0;
-    while i < n {
-        let b = __psa_bytes_get_h(v.ipay as ptr, i);
-        if ((b as i64) & 192) != 128 { c = c + 1; };
-        i = i + 1;
-    }
-    return c;
+    // Memoised (muse 51657): one bulk scan per distinct string,
+    // O(1) afterwards.
+    let (blen, cplen, ascii) = __psa_sl_ensure(v);
+    return cplen;
 }
 
 fn __psa_str_cp_start(v: PsaVal, cp: i64) -> i64 {
-    // Byte offset of code point cp, or -1 when out of range.
-    let n = __psa_str_bytes_len(v);
-    let c: i64 = 0;
-    let i: i64 = 0;
-    while i < n {
-        let b = __psa_bytes_get_h(v.ipay as ptr, i);
-        if ((b as i64) & 192) != 128 {
-            if c == cp { return i; };
-            c = c + 1;
-        };
-        i = i + 1;
-    }
-    return -1;
+    // Byte offset of code point cp, or -1 when out of range
+    // (cp == cp_len still yields -1 here; slice code that
+    // needs the end offset uses __psa_sl_byte_of_cp).
+    let (blen, cplen, ascii) = __psa_sl_ensure(v);
+    if cp < 0 || cp >= cplen { return -1; };
+    return __psa_sl_byte_of_cp(v, cp);
 }
 
 fn __psa_str_get_cp(v: PsaVal, idx: i64) -> PsaVal {
@@ -15199,17 +15368,11 @@ fn __psa_str_get_cp(v: PsaVal, idx: i64) -> PsaVal {
     let j = idx;
     if j < 0 { j = j + n; };
     if j < 0 || j >= n { panic(77050); };
-    let start = __psa_str_cp_start(v, j);
-    let blen = __psa_str_bytes_len(v);
-    let out = __psa_str_new();
-    let i = start;
-    while i < blen {
-        let b = __psa_bytes_get_h(v.ipay as ptr, i);
-        if i > start && ((b as i64) & 192) != 128 { return out; };
-        out = __psa_str_push(out, b);
-        i = i + 1;
-    }
-    return out;
+    // Memo byte range (muse 51657): sequential s[i] walks
+    // resume instead of rescanning from byte 0 per index.
+    let sb = __psa_sl_byte_of_cp(v, j);
+    let eb = __psa_sl_byte_of_cp(v, j + 1);
+    return __psa_bytes_sub_h(v.ipay as ptr, sb, eb);
 }
 
 fn __psa_str_concat(a: PsaVal, b: PsaVal) -> PsaVal {
@@ -15412,16 +15575,23 @@ fn __psa_str_append_str(dst: PsaVal, src: PsaVal) -> PsaVal {
 }
 
 fn __psa_str_slice(v: PsaVal, lo: PsaVal, hi: PsaVal, step: PsaVal) -> PsaVal {
-    let n = __psa_str_len(v);
+    // Memo root fix (muse 51657): bounds come from the memoised
+    // cp len, step==1 is one bulk byte-range copy, other steps
+    // are single passes. The previous shape paid an O(n) len
+    // scan plus an O(n) cp-start scan per output code point.
+    let (blen, n, ascii) = __psa_sl_ensure(v);
     let (start, stop, stp) = __psa_slice_bounds(n, __psa_slice_idx(lo), lo.tag != 3, __psa_slice_idx(hi), hi.tag != 3, __psa_slice_idx(step), step.tag != 3);
-    let out = __psa_str_new();
-    let i = start;
-    if stp > 0 {
-        while i < stop { out = __psa_str_append_str(out, __psa_str_get_cp(v, i)); i = i + stp; }
-    } else {
-        while i > stop { out = __psa_str_append_str(out, __psa_str_get_cp(v, i)); i = i + stp; }
+    if stp == 1 {
+        let sb = __psa_sl_byte_of_cp(v, start);
+        let eb = __psa_sl_byte_of_cp(v, stop);
+        return __psa_bytes_sub_h(v.ipay as ptr, sb, eb);
     };
-    return out;
+    if stp > 1 {
+        let sb = __psa_sl_byte_of_cp(v, start);
+        let eb = __psa_sl_byte_of_cp(v, stop);
+        return __psa_bytes_slice_step_h(v.ipay as ptr, sb, eb, stp);
+    };
+    return __psa_bytes_slice_neg_h(v.ipay as ptr, start, stop, stp);
 }
 
 fn __psa_dyn_slice(v: PsaVal, lo: PsaVal, hi: PsaVal, step: PsaVal) -> PsaVal {
