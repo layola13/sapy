@@ -16944,7 +16944,10 @@ fn __psa_big_as_float(v: PsaVal) -> f64 {
         td = td + 1;
         t = t / 10;
     }
-    let d = (len(ab.mag) - 1) * 9 + td;
+    // len() is usize; cast so d/e/s/sc stay signed (s and sc
+    // are compared against 0 and can be negative when e < 52;
+    // muse 51481 UnsignedZeroComparison).
+    let d = (len(ab.mag) as i64 - 1) * 9 + td;
     let e = (d - 1) * 3321928 / 1000000;
     let p = __psa_big_pow2(e);
     while big_cmp(&ab, &p) < 0 {
@@ -19494,4 +19497,19 @@ fn escape_sla_str(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BIG_RUNTIME;
+
+    // Regression (muse 51481): sla len() is usize; __psa_big_as_float
+    // feeds d into signed comparisons against 0, so the template
+    // must cast len() to i64 or the sla checker rejects the emitted
+    // program with UnsignedZeroComparison.
+    #[test]
+    fn big_as_float_len_casts_to_i64() {
+        assert!(BIG_RUNTIME.contains("(len(ab.mag) as i64 - 1) * 9"));
+        assert!(!BIG_RUNTIME.contains("(len(ab.mag) - 1) * 9"));
+    }
 }
