@@ -14963,48 +14963,183 @@ fn __psa_bytes_cp_of_h(sp: ptr, boff: i64) -> i64 {
     return c;
 }
 
-// Slice memo (muse 51657, B segment): repeated slices / len() /
-// s[i] on one long string previously rescanned the whole payload
-// per call (__psa_str_len O(n) + __psa_str_cp_start O(n) inside
-// every __psa_str_get_cp), so 12500 sequential data[off:off+hlen]
-// slices on a 1MB corpus were O(n^2) and timed out (51587).
-// One bulk scan per (payload ptr, byte len) now yields the code
-// point count and an ASCII flag; byte-of-cp resumes from the
-// last resolved offset, and ASCII strings resolve cp->byte in
-// O(1). Payloads are never freed and prefix bytes never change
+// Slice memo (muse 51657 B segment, thrash fix muse 51735):
+// repeated slices / len() / s[i] on one long string previously
+// rescanned the whole payload per call (__psa_str_len O(n) +
+// __psa_str_cp_start O(n) inside every __psa_str_get_cp), so
+// 12500 sequential data[off:off+hlen] slices on a 1MB corpus
+// were O(n^2) and timed out (51587). One bulk scan per
+// (payload ptr, byte len) now yields the code point count and
+// an ASCII flag; byte-of-cp resumes from the last resolved
+// offset, and ASCII strings resolve cp->byte in O(1).
+// Payloads are never freed and prefix bytes never change
 // (push/append only grow), so the key identifies immutable
-// content. Keys: 0 ptr, 1 byte len, 2 cp len, 3 ascii,
-// 4 last cp, 5 last byte offset.
-fn __psa_sl_get(k: i64) -> i64 {
+// content. Slot fields: 0 ptr, 1 byte len, 2 cp len,
+// 3 ascii, 4 last cp, 5 last byte offset.
+//
+// 51716 localisation: the single-slot shape thrashed whenever
+// len() touched a second string -- len() of a fresh slice or
+// of a split line evicted the long string's slot, so the next
+// slice rescanned the whole payload (SZC QICASEHIT stayed at
+// 7.47ms/iter vs 0.0133 for slice-only). Fix (51735): strings
+// of at most 1024 bytes scan directly and never touch the
+// memo (slice/line keys are per-iteration allocations that
+// never repeat, and a <=1024B scan is far cheaper than one
+// long-string rescan), and long strings get 8 round-robin
+// slots so a small working set (data, lowered hay, ...) no
+// longer evicts itself.
+fn __psa_sl_get(s: i64, k: i64) -> i64 {
     let out = [0u64; 1];
     let rc = 1;
-    if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl.ptr"), STR_LEN("psa.sl.ptr"), &out[0]); }
-    else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl.blen"), STR_LEN("psa.sl.blen"), &out[0]); }
-    else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl.cplen"), STR_LEN("psa.sl.cplen"), &out[0]); }
-    else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl.ascii"), STR_LEN("psa.sl.ascii"), &out[0]); }
-    else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl.lastcp"), STR_LEN("psa.sl.lastcp"), &out[0]); }
-    else { rc = sa_global_u64_get(STR_PTR("psa.sl.lastbyte"), STR_LEN("psa.sl.lastbyte"), &out[0]); };
+    if s == 0 {
+        if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl0.ptr"), STR_LEN("psa.sl0.ptr"), &out[0]); }
+        else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl0.blen"), STR_LEN("psa.sl0.blen"), &out[0]); }
+        else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl0.cplen"), STR_LEN("psa.sl0.cplen"), &out[0]); }
+        else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl0.ascii"), STR_LEN("psa.sl0.ascii"), &out[0]); }
+        else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl0.lastcp"), STR_LEN("psa.sl0.lastcp"), &out[0]); }
+        else { rc = sa_global_u64_get(STR_PTR("psa.sl0.lastbyte"), STR_LEN("psa.sl0.lastbyte"), &out[0]); };
+    }
+    else if s == 1 {
+        if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl1.ptr"), STR_LEN("psa.sl1.ptr"), &out[0]); }
+        else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl1.blen"), STR_LEN("psa.sl1.blen"), &out[0]); }
+        else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl1.cplen"), STR_LEN("psa.sl1.cplen"), &out[0]); }
+        else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl1.ascii"), STR_LEN("psa.sl1.ascii"), &out[0]); }
+        else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl1.lastcp"), STR_LEN("psa.sl1.lastcp"), &out[0]); }
+        else { rc = sa_global_u64_get(STR_PTR("psa.sl1.lastbyte"), STR_LEN("psa.sl1.lastbyte"), &out[0]); };
+    }
+    else if s == 2 {
+        if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl2.ptr"), STR_LEN("psa.sl2.ptr"), &out[0]); }
+        else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl2.blen"), STR_LEN("psa.sl2.blen"), &out[0]); }
+        else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl2.cplen"), STR_LEN("psa.sl2.cplen"), &out[0]); }
+        else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl2.ascii"), STR_LEN("psa.sl2.ascii"), &out[0]); }
+        else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl2.lastcp"), STR_LEN("psa.sl2.lastcp"), &out[0]); }
+        else { rc = sa_global_u64_get(STR_PTR("psa.sl2.lastbyte"), STR_LEN("psa.sl2.lastbyte"), &out[0]); };
+    }
+    else if s == 3 {
+        if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl3.ptr"), STR_LEN("psa.sl3.ptr"), &out[0]); }
+        else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl3.blen"), STR_LEN("psa.sl3.blen"), &out[0]); }
+        else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl3.cplen"), STR_LEN("psa.sl3.cplen"), &out[0]); }
+        else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl3.ascii"), STR_LEN("psa.sl3.ascii"), &out[0]); }
+        else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl3.lastcp"), STR_LEN("psa.sl3.lastcp"), &out[0]); }
+        else { rc = sa_global_u64_get(STR_PTR("psa.sl3.lastbyte"), STR_LEN("psa.sl3.lastbyte"), &out[0]); };
+    }
+    else if s == 4 {
+        if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl4.ptr"), STR_LEN("psa.sl4.ptr"), &out[0]); }
+        else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl4.blen"), STR_LEN("psa.sl4.blen"), &out[0]); }
+        else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl4.cplen"), STR_LEN("psa.sl4.cplen"), &out[0]); }
+        else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl4.ascii"), STR_LEN("psa.sl4.ascii"), &out[0]); }
+        else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl4.lastcp"), STR_LEN("psa.sl4.lastcp"), &out[0]); }
+        else { rc = sa_global_u64_get(STR_PTR("psa.sl4.lastbyte"), STR_LEN("psa.sl4.lastbyte"), &out[0]); };
+    }
+    else if s == 5 {
+        if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl5.ptr"), STR_LEN("psa.sl5.ptr"), &out[0]); }
+        else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl5.blen"), STR_LEN("psa.sl5.blen"), &out[0]); }
+        else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl5.cplen"), STR_LEN("psa.sl5.cplen"), &out[0]); }
+        else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl5.ascii"), STR_LEN("psa.sl5.ascii"), &out[0]); }
+        else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl5.lastcp"), STR_LEN("psa.sl5.lastcp"), &out[0]); }
+        else { rc = sa_global_u64_get(STR_PTR("psa.sl5.lastbyte"), STR_LEN("psa.sl5.lastbyte"), &out[0]); };
+    }
+    else if s == 6 {
+        if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl6.ptr"), STR_LEN("psa.sl6.ptr"), &out[0]); }
+        else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl6.blen"), STR_LEN("psa.sl6.blen"), &out[0]); }
+        else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl6.cplen"), STR_LEN("psa.sl6.cplen"), &out[0]); }
+        else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl6.ascii"), STR_LEN("psa.sl6.ascii"), &out[0]); }
+        else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl6.lastcp"), STR_LEN("psa.sl6.lastcp"), &out[0]); }
+        else { rc = sa_global_u64_get(STR_PTR("psa.sl6.lastbyte"), STR_LEN("psa.sl6.lastbyte"), &out[0]); };
+    }
+    else {
+        if k == 0 { rc = sa_global_u64_get(STR_PTR("psa.sl7.ptr"), STR_LEN("psa.sl7.ptr"), &out[0]); }
+        else if k == 1 { rc = sa_global_u64_get(STR_PTR("psa.sl7.blen"), STR_LEN("psa.sl7.blen"), &out[0]); }
+        else if k == 2 { rc = sa_global_u64_get(STR_PTR("psa.sl7.cplen"), STR_LEN("psa.sl7.cplen"), &out[0]); }
+        else if k == 3 { rc = sa_global_u64_get(STR_PTR("psa.sl7.ascii"), STR_LEN("psa.sl7.ascii"), &out[0]); }
+        else if k == 4 { rc = sa_global_u64_get(STR_PTR("psa.sl7.lastcp"), STR_LEN("psa.sl7.lastcp"), &out[0]); }
+        else { rc = sa_global_u64_get(STR_PTR("psa.sl7.lastbyte"), STR_LEN("psa.sl7.lastbyte"), &out[0]); };
+    };
     if rc != 0 { return 0; };
     return out[0] as i64;
 }
 
-fn __psa_sl_set(k: i64, v: i64) {
+fn __psa_sl_set(s: i64, k: i64, v: i64) {
     let rc = 1;
-    if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl.ptr"), STR_LEN("psa.sl.ptr"), v as u64); }
-    else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl.blen"), STR_LEN("psa.sl.blen"), v as u64); }
-    else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl.cplen"), STR_LEN("psa.sl.cplen"), v as u64); }
-    else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl.ascii"), STR_LEN("psa.sl.ascii"), v as u64); }
-    else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl.lastcp"), STR_LEN("psa.sl.lastcp"), v as u64); }
-    else { rc = sa_global_u64_set(STR_PTR("psa.sl.lastbyte"), STR_LEN("psa.sl.lastbyte"), v as u64); };
+    if s == 0 {
+        if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl0.ptr"), STR_LEN("psa.sl0.ptr"), v as u64); }
+        else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl0.blen"), STR_LEN("psa.sl0.blen"), v as u64); }
+        else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl0.cplen"), STR_LEN("psa.sl0.cplen"), v as u64); }
+        else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl0.ascii"), STR_LEN("psa.sl0.ascii"), v as u64); }
+        else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl0.lastcp"), STR_LEN("psa.sl0.lastcp"), v as u64); }
+        else { rc = sa_global_u64_set(STR_PTR("psa.sl0.lastbyte"), STR_LEN("psa.sl0.lastbyte"), v as u64); };
+    }
+    else if s == 1 {
+        if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl1.ptr"), STR_LEN("psa.sl1.ptr"), v as u64); }
+        else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl1.blen"), STR_LEN("psa.sl1.blen"), v as u64); }
+        else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl1.cplen"), STR_LEN("psa.sl1.cplen"), v as u64); }
+        else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl1.ascii"), STR_LEN("psa.sl1.ascii"), v as u64); }
+        else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl1.lastcp"), STR_LEN("psa.sl1.lastcp"), v as u64); }
+        else { rc = sa_global_u64_set(STR_PTR("psa.sl1.lastbyte"), STR_LEN("psa.sl1.lastbyte"), v as u64); };
+    }
+    else if s == 2 {
+        if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl2.ptr"), STR_LEN("psa.sl2.ptr"), v as u64); }
+        else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl2.blen"), STR_LEN("psa.sl2.blen"), v as u64); }
+        else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl2.cplen"), STR_LEN("psa.sl2.cplen"), v as u64); }
+        else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl2.ascii"), STR_LEN("psa.sl2.ascii"), v as u64); }
+        else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl2.lastcp"), STR_LEN("psa.sl2.lastcp"), v as u64); }
+        else { rc = sa_global_u64_set(STR_PTR("psa.sl2.lastbyte"), STR_LEN("psa.sl2.lastbyte"), v as u64); };
+    }
+    else if s == 3 {
+        if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl3.ptr"), STR_LEN("psa.sl3.ptr"), v as u64); }
+        else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl3.blen"), STR_LEN("psa.sl3.blen"), v as u64); }
+        else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl3.cplen"), STR_LEN("psa.sl3.cplen"), v as u64); }
+        else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl3.ascii"), STR_LEN("psa.sl3.ascii"), v as u64); }
+        else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl3.lastcp"), STR_LEN("psa.sl3.lastcp"), v as u64); }
+        else { rc = sa_global_u64_set(STR_PTR("psa.sl3.lastbyte"), STR_LEN("psa.sl3.lastbyte"), v as u64); };
+    }
+    else if s == 4 {
+        if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl4.ptr"), STR_LEN("psa.sl4.ptr"), v as u64); }
+        else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl4.blen"), STR_LEN("psa.sl4.blen"), v as u64); }
+        else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl4.cplen"), STR_LEN("psa.sl4.cplen"), v as u64); }
+        else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl4.ascii"), STR_LEN("psa.sl4.ascii"), v as u64); }
+        else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl4.lastcp"), STR_LEN("psa.sl4.lastcp"), v as u64); }
+        else { rc = sa_global_u64_set(STR_PTR("psa.sl4.lastbyte"), STR_LEN("psa.sl4.lastbyte"), v as u64); };
+    }
+    else if s == 5 {
+        if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl5.ptr"), STR_LEN("psa.sl5.ptr"), v as u64); }
+        else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl5.blen"), STR_LEN("psa.sl5.blen"), v as u64); }
+        else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl5.cplen"), STR_LEN("psa.sl5.cplen"), v as u64); }
+        else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl5.ascii"), STR_LEN("psa.sl5.ascii"), v as u64); }
+        else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl5.lastcp"), STR_LEN("psa.sl5.lastcp"), v as u64); }
+        else { rc = sa_global_u64_set(STR_PTR("psa.sl5.lastbyte"), STR_LEN("psa.sl5.lastbyte"), v as u64); };
+    }
+    else if s == 6 {
+        if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl6.ptr"), STR_LEN("psa.sl6.ptr"), v as u64); }
+        else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl6.blen"), STR_LEN("psa.sl6.blen"), v as u64); }
+        else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl6.cplen"), STR_LEN("psa.sl6.cplen"), v as u64); }
+        else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl6.ascii"), STR_LEN("psa.sl6.ascii"), v as u64); }
+        else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl6.lastcp"), STR_LEN("psa.sl6.lastcp"), v as u64); }
+        else { rc = sa_global_u64_set(STR_PTR("psa.sl6.lastbyte"), STR_LEN("psa.sl6.lastbyte"), v as u64); };
+    }
+    else {
+        if k == 0 { rc = sa_global_u64_set(STR_PTR("psa.sl7.ptr"), STR_LEN("psa.sl7.ptr"), v as u64); }
+        else if k == 1 { rc = sa_global_u64_set(STR_PTR("psa.sl7.blen"), STR_LEN("psa.sl7.blen"), v as u64); }
+        else if k == 2 { rc = sa_global_u64_set(STR_PTR("psa.sl7.cplen"), STR_LEN("psa.sl7.cplen"), v as u64); }
+        else if k == 3 { rc = sa_global_u64_set(STR_PTR("psa.sl7.ascii"), STR_LEN("psa.sl7.ascii"), v as u64); }
+        else if k == 4 { rc = sa_global_u64_set(STR_PTR("psa.sl7.lastcp"), STR_LEN("psa.sl7.lastcp"), v as u64); }
+        else { rc = sa_global_u64_set(STR_PTR("psa.sl7.lastbyte"), STR_LEN("psa.sl7.lastbyte"), v as u64); };
+    };
 }
 
-// Returns (byte len, cp len, ascii) for v, scanning once on a
-// memo miss and O(1) on a hit.
-fn __psa_sl_ensure(v: PsaVal) -> (i64, i64, bool) {
-    let blen = __psa_str_bytes_len(v);
-    if __psa_sl_get(0) == v.ipay && __psa_sl_get(1) == blen {
-        return (blen, __psa_sl_get(2), __psa_sl_get(3) != 0);
-    };
+fn __psa_sl_ctr() -> i64 {
+    let out = [0u64; 1];
+    let rc = sa_global_u64_get(STR_PTR("psa.sl.next"), STR_LEN("psa.sl.next"), &out[0]);
+    if rc != 0 { return 0; };
+    return out[0] as i64;
+}
+
+fn __psa_sl_ctr_bump(v: i64) {
+    let rc = sa_global_u64_set(STR_PTR("psa.sl.next"), STR_LEN("psa.sl.next"), v as u64);
+}
+
+// One bulk scan of v: (code point count, ascii flag).
+fn __psa_sl_scan(v: PsaVal) -> (i64, bool) {
     let sb = unsafe { Box::from_raw(v.ipay as *Vec<u8>) };
     let n = (*sb).len() as i64;
     let c: i64 = 0;
@@ -15020,26 +15155,57 @@ fn __psa_sl_ensure(v: PsaVal) -> (i64, i64, bool) {
         i = i + 1;
     }
     let rp: i64 = Box::into_raw(sb) as i64;
-    __psa_sl_set(0, v.ipay);
-    __psa_sl_set(1, blen);
-    __psa_sl_set(2, c);
-    if ascii { __psa_sl_set(3, 1); } else { __psa_sl_set(3, 0); };
-    __psa_sl_set(4, 0);
-    __psa_sl_set(5, 0);
-    return (blen, c, ascii);
+    return (c, ascii);
+}
+
+// Returns (byte len, cp len, ascii, slot) for v. Short
+// strings (<=1024 bytes) scan directly with slot -1 and
+// leave every memo slot untouched; long strings hit one of
+// 8 slots or scan once and take the round-robin victim.
+fn __psa_sl_ensure(v: PsaVal) -> (i64, i64, bool, i64) {
+    let blen = __psa_str_bytes_len(v);
+    if blen <= 1024 {
+        let (c, ascii) = __psa_sl_scan(v);
+        return (blen, c, ascii, -1);
+    };
+    let s: i64 = 0;
+    while s < 8 {
+        if __psa_sl_get(s, 0) == v.ipay {
+            if __psa_sl_get(s, 1) == blen {
+                return (blen, __psa_sl_get(s, 2), __psa_sl_get(s, 3) != 0, s);
+            };
+        };
+        s = s + 1;
+    }
+    let (c, ascii) = __psa_sl_scan(v);
+    let ctr = __psa_sl_ctr();
+    let victim = ctr - (ctr / 8) * 8;
+    __psa_sl_ctr_bump(ctr + 1);
+    __psa_sl_set(victim, 0, v.ipay);
+    __psa_sl_set(victim, 1, blen);
+    __psa_sl_set(victim, 2, c);
+    if ascii { __psa_sl_set(victim, 3, 1); } else { __psa_sl_set(victim, 3, 0); };
+    __psa_sl_set(victim, 4, 0);
+    __psa_sl_set(victim, 5, 0);
+    return (blen, c, ascii, victim);
 }
 
 // Byte offset of code point cp (cp == cp_len yields the byte
 // length), or -1 when out of range. ASCII resolves in O(1);
-// otherwise the scan resumes from the last resolved offset
-// when cp is at or after it.
+// otherwise the scan resumes from the slot's last resolved
+// offset when cp is at or after it. Short strings (slot -1)
+// scan from byte 0 and keep no resume state.
 fn __psa_sl_byte_of_cp(v: PsaVal, cp: i64) -> i64 {
-    let (blen, cplen, ascii) = __psa_sl_ensure(v);
+    let (blen, cplen, ascii, slot) = __psa_sl_ensure(v);
     if cp < 0 || cp > cplen { return -1; };
     if ascii { return cp; };
     if cp == cplen { return blen; };
-    let lc = __psa_sl_get(4);
-    let lb = __psa_sl_get(5);
+    let lc: i64 = 0;
+    let lb: i64 = 0;
+    if slot >= 0 {
+        lc = __psa_sl_get(slot, 4);
+        lb = __psa_sl_get(slot, 5);
+    };
     let c: i64 = 0;
     let i: i64 = 0;
     if cp >= lc { c = lc; i = lb; };
@@ -15055,7 +15221,12 @@ fn __psa_sl_byte_of_cp(v: PsaVal, cp: i64) -> i64 {
         i = i + 1;
     }
     let rp: i64 = Box::into_raw(sb) as i64;
-    if r >= 0 { __psa_sl_set(4, cp); __psa_sl_set(5, r); };
+    if r >= 0 {
+        if slot >= 0 {
+            __psa_sl_set(slot, 4, cp);
+            __psa_sl_set(slot, 5, r);
+        };
+    };
     return r;
 }
 
@@ -15348,9 +15519,10 @@ fn __psa_bytes_repr(v: PsaVal) -> PsaVal {
 fn __psa_str_len(v: PsaVal) -> i64 {
     // Python len() counts code points; in UTF-8 those are exactly
     // the bytes that are not continuation bytes (10xxxxxx).
-    // Memoised (muse 51657): one bulk scan per distinct string,
-    // O(1) afterwards.
-    let (blen, cplen, ascii) = __psa_sl_ensure(v);
+    // Memoised (muse 51657, thrash fix 51735): one bulk scan
+    // per distinct long string, O(1) afterwards; short
+    // strings scan directly without touching the memo.
+    let (blen, cplen, ascii, slot) = __psa_sl_ensure(v);
     return cplen;
 }
 
@@ -15358,7 +15530,7 @@ fn __psa_str_cp_start(v: PsaVal, cp: i64) -> i64 {
     // Byte offset of code point cp, or -1 when out of range
     // (cp == cp_len still yields -1 here; slice code that
     // needs the end offset uses __psa_sl_byte_of_cp).
-    let (blen, cplen, ascii) = __psa_sl_ensure(v);
+    let (blen, cplen, ascii, slot) = __psa_sl_ensure(v);
     if cp < 0 || cp >= cplen { return -1; };
     return __psa_sl_byte_of_cp(v, cp);
 }
@@ -15579,7 +15751,7 @@ fn __psa_str_slice(v: PsaVal, lo: PsaVal, hi: PsaVal, step: PsaVal) -> PsaVal {
     // cp len, step==1 is one bulk byte-range copy, other steps
     // are single passes. The previous shape paid an O(n) len
     // scan plus an O(n) cp-start scan per output code point.
-    let (blen, n, ascii) = __psa_sl_ensure(v);
+    let (blen, n, ascii, slot) = __psa_sl_ensure(v);
     let (start, stop, stp) = __psa_slice_bounds(n, __psa_slice_idx(lo), lo.tag != 3, __psa_slice_idx(hi), hi.tag != 3, __psa_slice_idx(step), step.tag != 3);
     if stp == 1 {
         let sb = __psa_sl_byte_of_cp(v, start);
