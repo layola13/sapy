@@ -17144,14 +17144,22 @@ fn __psa_m_replace(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     // Bulk shape (muse 49356): find each hit with the 49306
     // one-borrow scan, copy the untouched segment with the
     // one-borrow sub, append `new` with the one-borrow append.
-    // A negative limit (the -1 default included) is unlimited,
-    // limit 0 copies through -- both as the per-byte shape did.
+    // A negative limit (the -1 default included) is unlimited.
+    // P2 (muse 55739): limit 0 and a scan miss return v itself
+    // instead of a whole-string copy. Ownership basis verified
+    // 2026-12-16: no tag6 payload is ever released (drop_stage
+    // is a no-op, every Box borrow re-boxes), and the in-place
+    // append/push helpers only ever run on fresh builder
+    // strings (concat, f-string accumulator, this bulk out),
+    // so a published string payload is never mutated and the
+    // alias cannot corrupt the source. Alias probes A1-A6 in
+    // psa-p2-55739 gate this shape.
     if limit == 0 {
-        return __psa_str_sub_bytes(v, 0, n);
+        return v;
     };
     let first = __psa_bytes_find_h(v.ipay as ptr, old.ipay as ptr, 0);
     if first < 0 {
-        return __psa_str_sub_bytes(v, 0, n);
+        return v;
     };
     let out = __psa_str_new();
     let start: i64 = 0;
