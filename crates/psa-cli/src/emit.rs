@@ -15018,11 +15018,18 @@ fn __psa_bytes_count_h(hp: ptr, np: ptr) -> i64 {
 fn __psa_bytes_sub_h(sp: ptr, lo: i64, hi: i64) -> PsaVal {
     let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
     let out: Vec<u8> = Vec::new();
-    let i = lo;
-    while i < hi {
-        out.push((*sb)[i]);
-        i = i + 1;
-    }
+    // Bulk copy (muse 53036 A segment): clamp to the payload
+    // bounds, then one extend_from_slice instead of the
+    // per-byte push loop. Every caller already passes an
+    // in-range [lo, hi); the clamp only hardens the helper.
+    let n = (*sb).len() as i64;
+    let a = lo;
+    if a < 0 { a = 0; };
+    if a > n { a = n; };
+    let b = hi;
+    if b > n { b = n; };
+    if b < a { b = a; };
+    out.extend_from_slice((*sb)[a..b]);
     let rp: i64 = Box::into_raw(sb) as i64;
     return PsaVal { tag: 6, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
 }
@@ -15428,11 +15435,18 @@ fn __psa_bytes_append_h(dp: ptr, sp: ptr) {
 fn __psa_bytes_append_sub_h(dp: ptr, sp: ptr, lo: i64, hi: i64) {
     let db = unsafe { Box::from_raw(dp as *Vec<u8>) };
     let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
-    let i = lo;
-    while i < hi {
-        (*db).push((*sb)[i]);
-        i = i + 1;
-    }
+    // Bulk copy (muse 53036 A segment): clamp, then one
+    // extend_from_slice on the deref receiver instead of the
+    // per-byte push loop. Callers never alias dp == sp (the
+    // self-append shape has its own one-borrow helper).
+    let n = (*sb).len() as i64;
+    let a = lo;
+    if a < 0 { a = 0; };
+    if a > n { a = n; };
+    let b = hi;
+    if b > n { b = n; };
+    if b < a { b = a; };
+    (*db).extend_from_slice((*sb)[a..b]);
     let rp: i64 = Box::into_raw(db) as i64;
     let rq: i64 = Box::into_raw(sb) as i64;
 }
