@@ -15034,6 +15034,172 @@ fn __psa_bytes_sub_h(sp: ptr, lo: i64, hi: i64) -> PsaVal {
     return PsaVal { tag: 6, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
 }
 
+// One-borrow split/join (muse 55350 S-c): the whole scan,
+// segment materialisation and list build run inside a single
+// Box borrow of each payload. The previous shape paid three
+// Box round-trips per segment (find_h, sub_h, list_push) plus
+// a fresh SWAR setup per segment; S-b pricing put that
+// copy+list share at 10.40ms of split's 14.33ms per 1MB round
+// (72.6%). Phase 1 collects segment bounds, phase 2 reserves
+// the output list once and copies each segment with one
+// extend_from_slice.
+fn __psa_bytes_split_sep_h(hp: ptr, np: ptr) -> PsaVal {
+    let hb = unsafe { Box::from_raw(hp as *Vec<u8>) };
+    let nb = unsafe { Box::from_raw(np as *Vec<u8>) };
+    let hn = (*hb).len() as i64;
+    let nn = (*nb).len() as i64;
+    let bounds: Vec<i64> = Vec::new();
+    let fb: u64 = (*nb)[0] as u64;
+    let pat: u64 = fb | (fb << 8) | (fb << 16) | (fb << 24) | (fb << 32) | (fb << 40) | (fb << 48) | (fb << 56);
+    let lo: u64 = 72340172838076673;
+    let hi: u64 = lo << 7;
+    let ones: u64 = (lo << 8) - lo;
+    let start: i64 = 0;
+    let i: i64 = 0;
+    while i + 8 <= hn {
+        let w: u64 = ((*hb)[i] as u64) | (((*hb)[i + 1] as u64) << 8) | (((*hb)[i + 2] as u64) << 16) | (((*hb)[i + 3] as u64) << 24) | (((*hb)[i + 4] as u64) << 32) | (((*hb)[i + 5] as u64) << 40) | (((*hb)[i + 6] as u64) << 48) | (((*hb)[i + 7] as u64) << 56);
+        let x: u64 = w ^ pat;
+        let hit: u64 = (x - lo) & (ones ^ x) & hi;
+        if hit != 0 {
+            let jj: i64 = 0;
+            let found: i64 = -1;
+            while jj < 8 {
+                let pos = i + jj;
+                if pos + nn > hn { break; };
+                if (*hb)[pos] == (*nb)[0] {
+                    let k: i64 = 1;
+                    let ok = true;
+                    while k < nn {
+                        if (*hb)[pos + k] != (*nb)[k] { ok = false; break; };
+                        k = k + 1;
+                    }
+                    if ok { found = pos; break; };
+                };
+                jj = jj + 1;
+            }
+            if found >= 0 {
+                bounds.push(start);
+                bounds.push(found);
+                start = found + nn;
+                i = found + nn;
+            } else {
+                i = i + 8;
+            };
+        } else {
+            i = i + 8;
+        };
+    }
+    while i + nn <= hn {
+        if (*hb)[i] == (*nb)[0] {
+            let k: i64 = 1;
+            let ok = true;
+            while k < nn {
+                if (*hb)[i + k] != (*nb)[k] { ok = false; break; };
+                k = k + 1;
+            }
+            if ok {
+                bounds.push(start);
+                bounds.push(i);
+                start = i + nn;
+                i = i + nn;
+            } else {
+                i = i + 1;
+            };
+        } else {
+            i = i + 1;
+        };
+    }
+    bounds.push(start);
+    bounds.push(hn);
+    let out: Vec<PsaVal> = Vec::new();
+    let cnt = bounds.len() as i64 / 2;
+    out.reserve(cnt);
+    let j: i64 = 0;
+    while j < cnt {
+        let seg: Vec<u8> = Vec::new();
+        seg.extend_from_slice((*hb)[bounds[2 * j]..bounds[2 * j + 1]]);
+        out.push(PsaVal { tag: 6, ipay: Box::into_raw(Box::new(seg)) as i64, fpay: 0.0 });
+        j = j + 1;
+    }
+    let rp: i64 = Box::into_raw(hb) as i64;
+    let rq: i64 = Box::into_raw(nb) as i64;
+    return PsaVal { tag: 4, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
+}
+
+fn __psa_bytes_split_ws_h(hp: ptr) -> PsaVal {
+    let hb = unsafe { Box::from_raw(hp as *Vec<u8>) };
+    let hn = (*hb).len() as i64;
+    let bounds: Vec<i64> = Vec::new();
+    let i: i64 = 0;
+    while i < hn {
+        while i < hn {
+            let b = (*hb)[i] as i64;
+            if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 { i = i + 1; } else { break; };
+        }
+        if i >= hn { break; };
+        let s = i;
+        while i < hn {
+            let b = (*hb)[i] as i64;
+            if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 { break; };
+            i = i + 1;
+        }
+        bounds.push(s);
+        bounds.push(i);
+    }
+    let out: Vec<PsaVal> = Vec::new();
+    let cnt = bounds.len() as i64 / 2;
+    out.reserve(cnt);
+    let j: i64 = 0;
+    while j < cnt {
+        let seg: Vec<u8> = Vec::new();
+        seg.extend_from_slice((*hb)[bounds[2 * j]..bounds[2 * j + 1]]);
+        out.push(PsaVal { tag: 6, ipay: Box::into_raw(Box::new(seg)) as i64, fpay: 0.0 });
+        j = j + 1;
+    }
+    let rp: i64 = Box::into_raw(hb) as i64;
+    return PsaVal { tag: 4, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
+}
+
+// One-borrow join: total length first (one reserve), then one
+// extend_from_slice per element inside a single borrow of the
+// separator and the list. Element kind errors restore both
+// boxes before the panic, as __psa_vec_get_norm_h does.
+fn __psa_bytes_join_h(sp: ptr, lp: ptr) -> PsaVal {
+    let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
+    let lb = unsafe { Box::from_raw(lp as *Vec<PsaVal>) };
+    let sn = (*sb).len() as i64;
+    let n = (*lb).len() as i64;
+    let total: i64 = 0;
+    let bad: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        let el = (*lb)[i];
+        if el.tag != 6 { bad = 1; } else { total = total + __psa_bytes_len_h(el.ipay as ptr); };
+        i = i + 1;
+    }
+    if bad != 0 {
+        let rp: i64 = Box::into_raw(sb) as i64;
+        let rq: i64 = Box::into_raw(lb) as i64;
+        panic(77075);
+    };
+    if n > 1 { total = total + sn * (n - 1); };
+    let out: Vec<u8> = Vec::new();
+    out.reserve(total);
+    let j: i64 = 0;
+    while j < n {
+        if j > 0 { out.extend_from_slice((*sb)[0..sn]); };
+        let el = (*lb)[j];
+        let eb = unsafe { Box::from_raw(el.ipay as *Vec<u8>) };
+        let en = (*eb).len() as i64;
+        out.extend_from_slice((*eb)[0..en]);
+        let rq: i64 = Box::into_raw(eb) as i64;
+        j = j + 1;
+    }
+    let rp: i64 = Box::into_raw(sb) as i64;
+    let rq: i64 = Box::into_raw(lb) as i64;
+    return PsaVal { tag: 6, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
+}
+
 fn __psa_bytes_cp_of_h(sp: ptr, boff: i64) -> i64 {
     let sb = unsafe { Box::from_raw(sp as *Vec<u8>) };
     let c: i64 = 0;
@@ -15639,23 +15805,21 @@ fn __psa_str_get_cp(v: PsaVal, idx: i64) -> PsaVal {
 }
 
 fn __psa_str_concat(a: PsaVal, b: PsaVal) -> PsaVal {
+    // Bulk copy (muse 55350 S-c): two append_sub calls instead
+    // of the per-byte push loops (dst is fresh, never aliases).
     let out = __psa_str_new();
-    let na = __psa_str_bytes_len(a);
-    let i: i64 = 0;
-    while i < na { out = __psa_str_push(out, __psa_bytes_get_h(a.ipay as ptr, i)); i = i + 1; }
-    let nb = __psa_str_bytes_len(b);
-    let k: i64 = 0;
-    while k < nb { out = __psa_str_push(out, __psa_bytes_get_h(b.ipay as ptr, k)); k = k + 1; }
+    __psa_bytes_append_sub_h(out.ipay as ptr, a.ipay as ptr, 0, __psa_str_bytes_len(a));
+    __psa_bytes_append_sub_h(out.ipay as ptr, b.ipay as ptr, 0, __psa_str_bytes_len(b));
     return out;
 }
 
 fn __psa_str_repeat(a: PsaVal, n: i64) -> PsaVal {
+    // Bulk copy (muse 55350 S-c): one append_sub per repeat.
     let out = __psa_str_new();
+    let na = __psa_str_bytes_len(a);
     let r: i64 = 0;
     while r < n {
-        let na = __psa_str_bytes_len(a);
-        let i: i64 = 0;
-        while i < na { out = __psa_str_push(out, __psa_bytes_get_h(a.ipay as ptr, i)); i = i + 1; }
+        __psa_bytes_append_sub_h(out.ipay as ptr, a.ipay as ptr, 0, na);
         r = r + 1;
     }
     return out;
@@ -16908,40 +17072,14 @@ fn __psa_m_split(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     if v.tag == 8 { return __psa_call_value(__psa_getattr(v, name), args); };
     if v.tag != 6 { panic(77069); };
     __psa_m_argc(args, 0, 1);
-    let out = __psa_list_new();
-    let n = __psa_bytes_len_h(v.ipay as ptr);
     if __psa_list_len(args) == 0 {
-        // Whitespace split; the skip/scan loops use plain
-        // bounds branches, never && (eager, probe P4).
-        let i: i64 = 0;
-        while i < n {
-            while i < n {
-                if !(__psa_str_is_space(__psa_str_byte(v, i))) { break; };
-                i = i + 1;
-            }
-            if i >= n { break; };
-            let start = i;
-            while i < n {
-                if __psa_str_is_space(__psa_str_byte(v, i)) { break; };
-                i = i + 1;
-            }
-            __psa_list_push(out, __psa_str_sub_bytes(v, start, i));
-        }
-        return out;
+        return __psa_bytes_split_ws_h(v.ipay as ptr);
     };
     let sep = __psa_m_arg(args, 0);
     if sep.tag != 6 { panic(77075); };
     let sn = __psa_bytes_len_h(sep.ipay as ptr);
     if sn == 0 { panic(77079); };
-    let start: i64 = 0;
-    while true {
-        let at = __psa_bytes_find_h(v.ipay as ptr, sep.ipay as ptr, start);
-        if at < 0 { break; };
-        __psa_list_push(out, __psa_str_sub_bytes(v, start, at));
-        start = at + sn;
-    }
-    __psa_list_push(out, __psa_str_sub_bytes(v, start, n));
-    return out;
+    return __psa_bytes_split_sep_h(v.ipay as ptr, sep.ipay as ptr);
 }
 
 fn __psa_m_join(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
@@ -16950,17 +17088,7 @@ fn __psa_m_join(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     __psa_m_argc(args, 1, 1);
     let src = __psa_m_arg(args, 0);
     if src.tag != 4 && src.tag != 10 && src.tag != 11 { panic(77075); };
-    let out = __psa_str_new();
-    let n = __psa_dyn_len(src);
-    let i: i64 = 0;
-    while i < n {
-        let el = __psa_iter_get(src, i);
-        if el.tag != 6 { panic(77075); };
-        if i > 0 { out = __psa_str_append_str(out, v); };
-        out = __psa_str_append_str(out, el);
-        i = i + 1;
-    }
-    return out;
+    return __psa_bytes_join_h(v.ipay as ptr, src.ipay as ptr);
 }
 
 fn __psa_m_replace(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
@@ -17057,12 +17185,50 @@ fn __psa_find_fast(v: PsaVal, p: PsaVal) -> PsaVal {
 fn __psa_m_find(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     if v.tag == 8 { return __psa_call_value(__psa_getattr(v, name), args); };
     if v.tag != 6 { panic(77069); };
-    __psa_m_argc(args, 1, 1);
+    __psa_m_argc(args, 1, 3);
     let p = __psa_m_arg(args, 0);
     if p.tag != 6 { panic(77075); };
-    let at = __psa_str_find_sub(v, p);
+    // Optional start/end (muse 55350 correctness fix): CPython
+    // code point indices; negatives wrap once then clamp to
+    // [0, cplen], start past the end finds nothing. The old
+    // one-argument shape died with the arity panic 77068 on
+    // data.find("\n", pos + 1) (S-b probe SBFIND rc140).
+    let (blen, cplen, ascii, slot) = __psa_sl_ensure(v);
+    let scp: i64 = 0;
+    let ecp = cplen;
+    if __psa_list_len(args) >= 2 {
+        let sa = __psa_m_arg(args, 1);
+        if sa.tag != 0 && sa.tag != 2 { panic(77075); };
+        scp = sa.ipay;
+        if scp < 0 { scp = scp + cplen; };
+        if scp < 0 { scp = 0; };
+    };
+    if __psa_list_len(args) == 3 {
+        let ea = __psa_m_arg(args, 2);
+        if ea.tag != 0 && ea.tag != 2 { panic(77075); };
+        ecp = ea.ipay;
+        if ecp < 0 { ecp = ecp + cplen; };
+        if ecp < 0 { ecp = 0; };
+        if ecp > cplen { ecp = cplen; };
+    };
+    if scp > cplen { return __psa_box_int(-1); };
+    let nn = __psa_bytes_len_h(p.ipay as ptr);
+    if nn == 0 {
+        if scp <= ecp { return __psa_box_int(scp); };
+        return __psa_box_int(-1);
+    };
+    let sb = __psa_sl_byte_of_cp(v, scp);
+    let at = __psa_bytes_find_h(v.ipay as ptr, p.ipay as ptr, sb);
     if at < 0 { return __psa_box_int(-1); };
-    return __psa_box_int(__psa_str_cp_of_byte(v, at));
+    let acp = at;
+    if !(ascii) { acp = __psa_str_cp_of_byte(v, at); };
+    // The match must end inside [scp, ecp): the first match at
+    // or after sb has the smallest end, so one check decides.
+    // A byte match of a valid needle starts on a code point
+    // boundary, so the end is acp plus the needle cp count.
+    let (pblen, pcplen, pascii, pslot) = __psa_sl_ensure(p);
+    if acp + pcplen > ecp { return __psa_box_int(-1); };
+    return __psa_box_int(acp);
 }
 
 fn __psa_m_isdigit(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
