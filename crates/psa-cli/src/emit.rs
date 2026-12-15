@@ -5346,6 +5346,26 @@ impl Emitter {
             let codes = self.emit_dyn_args(ctx, args, line)?;
             return Ok(Some(format!("__psa_find_fast({}, {})", base_code, codes[0])));
         }
+        // find fast2/fast3 (muse 55457 search loop): the loop
+        // shape data.find("\n", pos + 1) paid the generic
+        // name+args-list packing per iteration; 2/3-argument
+        // finds dispatch straight to helpers mirroring
+        // __psa_m_find semantics. Other arities keep the
+        // generic shape (runtime argc panic).
+        if method == "find" && args.len() == 2 {
+            let codes = self.emit_dyn_args(ctx, args, line)?;
+            return Ok(Some(format!(
+                "__psa_find_fast2({}, {}, {})",
+                base_code, codes[0], codes[1]
+            )));
+        }
+        if method == "find" && args.len() == 3 {
+            let codes = self.emit_dyn_args(ctx, args, line)?;
+            return Ok(Some(format!(
+                "__psa_find_fast3({}, {}, {}, {})",
+                base_code, codes[0], codes[1], codes[2]
+            )));
+        }
         let ntmp = self.emit_str_temp(ctx, method, line)?;
         let codes = self.emit_dyn_args(ctx, args, line)?;
         let tmp = self.pack_dyn_args(ctx, &codes);
@@ -17180,6 +17200,90 @@ fn __psa_find_fast(v: PsaVal, p: PsaVal) -> PsaVal {
     let at = __psa_str_find_sub(v, p);
     if at < 0 { return __psa_box_int(-1); };
     return __psa_box_int(__psa_str_cp_of_byte(v, at));
+}
+
+// find fast2/fast3 (muse 55457 search loop): 2/3-argument
+// finds without the generic name+args-list packing. Bodies
+// mirror __psa_m_find exactly (tag8 getattr fallback with
+// the name and args list built only on that path, 77069 /
+// 77075 refusals, start/end wrap+clamp, empty needle, match
+// end inside [scp, ecp)); only the argument unpacking is
+// gone. Arity is fixed by the call shape, so no argc check.
+fn __psa_find_fast2(v: PsaVal, p: PsaVal, sa: PsaVal) -> PsaVal {
+    if v.tag == 8 {
+        let name = __psa_str_new();
+        name = __psa_str_push(name, 102);
+        name = __psa_str_push(name, 105);
+        name = __psa_str_push(name, 110);
+        name = __psa_str_push(name, 100);
+        let a = __psa_list_new();
+        __psa_list_push(a, p);
+        __psa_list_push(a, sa);
+        return __psa_call_value(__psa_getattr(v, name), a);
+    };
+    if v.tag != 6 { panic(77069); };
+    if p.tag != 6 { panic(77075); };
+    let (blen, cplen, ascii, slot) = __psa_sl_ensure(v);
+    if sa.tag != 0 && sa.tag != 2 { panic(77075); };
+    let scp = sa.ipay;
+    if scp < 0 { scp = scp + cplen; };
+    if scp < 0 { scp = 0; };
+    let ecp = cplen;
+    if scp > cplen { return __psa_box_int(-1); };
+    let nn = __psa_bytes_len_h(p.ipay as ptr);
+    if nn == 0 {
+        if scp <= ecp { return __psa_box_int(scp); };
+        return __psa_box_int(-1);
+    };
+    let sb = __psa_sl_byte_of_cp(v, scp);
+    let at = __psa_bytes_find_h(v.ipay as ptr, p.ipay as ptr, sb);
+    if at < 0 { return __psa_box_int(-1); };
+    let acp = at;
+    if !(ascii) { acp = __psa_str_cp_of_byte(v, at); };
+    let (pblen, pcplen, pascii, pslot) = __psa_sl_ensure(p);
+    if acp + pcplen > ecp { return __psa_box_int(-1); };
+    return __psa_box_int(acp);
+}
+
+fn __psa_find_fast3(v: PsaVal, p: PsaVal, sa: PsaVal, ea: PsaVal) -> PsaVal {
+    if v.tag == 8 {
+        let name = __psa_str_new();
+        name = __psa_str_push(name, 102);
+        name = __psa_str_push(name, 105);
+        name = __psa_str_push(name, 110);
+        name = __psa_str_push(name, 100);
+        let a = __psa_list_new();
+        __psa_list_push(a, p);
+        __psa_list_push(a, sa);
+        __psa_list_push(a, ea);
+        return __psa_call_value(__psa_getattr(v, name), a);
+    };
+    if v.tag != 6 { panic(77069); };
+    if p.tag != 6 { panic(77075); };
+    let (blen, cplen, ascii, slot) = __psa_sl_ensure(v);
+    if sa.tag != 0 && sa.tag != 2 { panic(77075); };
+    let scp = sa.ipay;
+    if scp < 0 { scp = scp + cplen; };
+    if scp < 0 { scp = 0; };
+    if ea.tag != 0 && ea.tag != 2 { panic(77075); };
+    let ecp = ea.ipay;
+    if ecp < 0 { ecp = ecp + cplen; };
+    if ecp < 0 { ecp = 0; };
+    if ecp > cplen { ecp = cplen; };
+    if scp > cplen { return __psa_box_int(-1); };
+    let nn = __psa_bytes_len_h(p.ipay as ptr);
+    if nn == 0 {
+        if scp <= ecp { return __psa_box_int(scp); };
+        return __psa_box_int(-1);
+    };
+    let sb = __psa_sl_byte_of_cp(v, scp);
+    let at = __psa_bytes_find_h(v.ipay as ptr, p.ipay as ptr, sb);
+    if at < 0 { return __psa_box_int(-1); };
+    let acp = at;
+    if !(ascii) { acp = __psa_str_cp_of_byte(v, at); };
+    let (pblen, pcplen, pascii, pslot) = __psa_sl_ensure(p);
+    if acp + pcplen > ecp { return __psa_box_int(-1); };
+    return __psa_box_int(acp);
 }
 
 fn __psa_m_find(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
