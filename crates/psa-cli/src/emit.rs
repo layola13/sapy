@@ -15651,7 +15651,8 @@ fn __psa_bytes_double_h(p: ptr) {
 }
 
 // replace with an empty old string: `new` at both ends and
-// between every byte (CPython semantics), bounded by limit.
+// between every code point (CPython str semantics), bounded
+// by limit. Only the str path (tag 6) reaches this helper.
 fn __psa_bytes_replace_empty_h(vp: ptr, np: ptr, limit: i64) -> PsaVal {
     let vb = unsafe { Box::from_raw(vp as *Vec<u8>) };
     let nb = unsafe { Box::from_raw(np as *Vec<u8>) };
@@ -15666,13 +15667,24 @@ fn __psa_bytes_replace_empty_h(vp: ptr, np: ptr, limit: i64) -> PsaVal {
     };
     let i: i64 = 0;
     while i < vn {
-        out.push((*vb)[i]);
+        // Step one whole code point (lead-byte length, the
+        // __psa_fmt_cp_len caliber inlined): copying byte by
+        // byte would split a multi-byte sequence and emit
+        // invalid UTF-8.
+        let b0 = (*vb)[i] as i64;
+        let cl: i64 = 1;
+        if b0 >= 128 {
+            if b0 / 32 == 6 { cl = 2; } else if b0 / 16 == 14 { cl = 3; } else { cl = 4; };
+        };
+        if i + cl > vn { cl = vn - i; };
+        let j: i64 = 0;
+        while j < cl { out.push((*vb)[i + j]); j = j + 1; }
         if limit < 0 || done < limit {
             let k: i64 = 0;
             while k < nn { out.push((*nb)[k]); k = k + 1; }
             done = done + 1;
         };
-        i = i + 1;
+        i = i + cl;
     }
     let rp: i64 = Box::into_raw(vb) as i64;
     let rq: i64 = Box::into_raw(nb) as i64;
