@@ -15068,7 +15068,7 @@ fn __psa_bytes_split_sep_h(hp: ptr, np: ptr) -> PsaVal {
     let nb = unsafe { Box::from_raw(np as *Vec<u8>) };
     let hn = (*hb).len() as i64;
     let nn = (*nb).len() as i64;
-    let bounds: Vec<i64> = Vec::new();
+    let out: Vec<PsaVal> = Vec::new();
     let fb: u64 = (*nb)[0] as u64;
     let pat: u64 = fb | (fb << 8) | (fb << 16) | (fb << 24) | (fb << 32) | (fb << 40) | (fb << 48) | (fb << 56);
     let lo: u64 = 72340172838076673;
@@ -15098,8 +15098,9 @@ fn __psa_bytes_split_sep_h(hp: ptr, np: ptr) -> PsaVal {
                 jj = jj + 1;
             }
             if found >= 0 {
-                bounds.push(start);
-                bounds.push(found);
+                let seg: Vec<u8> = Vec::new();
+                seg.extend_from_slice((*hb)[start..found]);
+                out.push(PsaVal { tag: 6, ipay: Box::into_raw(Box::new(seg)) as i64, fpay: 0.0 });
                 start = found + nn;
                 i = found + nn;
             } else {
@@ -15118,8 +15119,9 @@ fn __psa_bytes_split_sep_h(hp: ptr, np: ptr) -> PsaVal {
                 k = k + 1;
             }
             if ok {
-                bounds.push(start);
-                bounds.push(i);
+                let seg: Vec<u8> = Vec::new();
+                seg.extend_from_slice((*hb)[start..i]);
+                out.push(PsaVal { tag: 6, ipay: Box::into_raw(Box::new(seg)) as i64, fpay: 0.0 });
                 start = i + nn;
                 i = i + nn;
             } else {
@@ -15129,18 +15131,9 @@ fn __psa_bytes_split_sep_h(hp: ptr, np: ptr) -> PsaVal {
             i = i + 1;
         };
     }
-    bounds.push(start);
-    bounds.push(hn);
-    let out: Vec<PsaVal> = Vec::new();
-    let cnt = bounds.len() as i64 / 2;
-    out.reserve(cnt);
-    let j: i64 = 0;
-    while j < cnt {
-        let seg: Vec<u8> = Vec::new();
-        seg.extend_from_slice((*hb)[bounds[2 * j]..bounds[2 * j + 1]]);
-        out.push(PsaVal { tag: 6, ipay: Box::into_raw(Box::new(seg)) as i64, fpay: 0.0 });
-        j = j + 1;
-    }
+    let seg: Vec<u8> = Vec::new();
+    seg.extend_from_slice((*hb)[start..hn]);
+    out.push(PsaVal { tag: 6, ipay: Box::into_raw(Box::new(seg)) as i64, fpay: 0.0 });
     let rp: i64 = Box::into_raw(hb) as i64;
     let rq: i64 = Box::into_raw(nb) as i64;
     return PsaVal { tag: 4, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
@@ -15149,7 +15142,7 @@ fn __psa_bytes_split_sep_h(hp: ptr, np: ptr) -> PsaVal {
 fn __psa_bytes_split_ws_h(hp: ptr) -> PsaVal {
     let hb = unsafe { Box::from_raw(hp as *Vec<u8>) };
     let hn = (*hb).len() as i64;
-    let bounds: Vec<i64> = Vec::new();
+    let out: Vec<PsaVal> = Vec::new();
     let i: i64 = 0;
     while i < hn {
         while i < hn {
@@ -15163,18 +15156,9 @@ fn __psa_bytes_split_ws_h(hp: ptr) -> PsaVal {
             if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 { break; };
             i = i + 1;
         }
-        bounds.push(s);
-        bounds.push(i);
-    }
-    let out: Vec<PsaVal> = Vec::new();
-    let cnt = bounds.len() as i64 / 2;
-    out.reserve(cnt);
-    let j: i64 = 0;
-    while j < cnt {
         let seg: Vec<u8> = Vec::new();
-        seg.extend_from_slice((*hb)[bounds[2 * j]..bounds[2 * j + 1]]);
+        seg.extend_from_slice((*hb)[s..i]);
         out.push(PsaVal { tag: 6, ipay: Box::into_raw(Box::new(seg)) as i64, fpay: 0.0 });
-        j = j + 1;
     }
     let rp: i64 = Box::into_raw(hb) as i64;
     return PsaVal { tag: 4, ipay: Box::into_raw(Box::new(out)) as i64, fpay: 0.0 };
